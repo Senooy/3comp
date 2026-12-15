@@ -33,6 +33,7 @@ The Fire Emblem games and Pokémon X, Y, Omega Ruby and Alpha Sapphire have had 
 | Fire Emblem Awakening | US, European | ✅ | Combat | No glow, Recall Fate, feet mod, Bonus Box, HD cutscenes |
 | Fire Emblem Echoes: Shadows of Valentia | US | ✅ | Combat | No glow, HD cutscenes |
 | Fire Emblem Fates: Special Edition | US | ✅ | Combat | HD cutscenes |
+| Fire Emblem Fates: V.O.W. Edition ⁴ | ROM hack | ✅ | – | – |
 | Pokémon X, Y | US | ✅ | ✅ | One-screen layout, No Outlines |
 | Pokémon Omega Ruby, Alpha Sapphire | US | ✅ | ✅ | One-screen layout, No Outlines |
 | Pokémon Sun | US | ✅ | ✅ | One-screen layout ¹, No Outlines, skip cutscenes |
@@ -52,8 +53,9 @@ The Fire Emblem games and Pokémon X, Y, Omega Ruby and Alpha Sapphire have had 
 - ¹ Only without the game's update installed.
 - ² Patch your own cartridge with the hack's patcher.
 - ³ Add your Omega Ruby or Alpha Sapphire file, choose the ROM hack on setup's first page, and add the hack's own archive in the Extras step. It gets its own cart and saves beside the original game.
+- ⁴ Add your Fates: Special Edition file, choose the ROM hack on setup's first page, and add the hack's own archive in the Extras step. It gets its own cart and saves beside Fates. Leave New 3DS Mode off for it.
 
-These were also set up and started on a handheld, without enhancements of their own: New Super Mario Bros. 2, Mario Kart 7, Persona Q, Animal Crossing: New Leaf, Luigi's Mansion, and The Legend of Zelda: Ocarina of Time 3D and A Link Between Worlds.
+These were also set up and started on a handheld, without enhancements of their own: New Super Mario Bros. 2, Mario Kart 7, Mario Tennis Open, Mario Golf: World Tour, Persona Q, Animal Crossing: New Leaf, Luigi's Mansion, and The Legend of Zelda: Ocarina of Time 3D and A Link Between Worlds.
 
 The app also offers **60 FPS** codes from the community for Super Mario 3D Land, Majora's Mask 3D, Tomodachi Life and Shin Megami Tensei IV (US), and for Yo-kai Watch, Yo-kai Watch 2: Psychic Specters, Final Fantasy Explorers and Inazuma Eleven GO: Chrono Stones Thunderflash (European). They haven't been tested in 3comp and make the game, or parts of it, run too fast, so they are off until you turn them on.
 
