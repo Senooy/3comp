@@ -195,7 +195,7 @@ final class SaveArchive {
 
     /** The game's save slot files (savedata/<title>/*): the only places a loose save file may go. */
     static List<String> slots(File filesDir, String titleId) throws IOException {
-        Path folder = parent(filesDir, titleId).resolve("user").resolve("savedata").resolve(titleId);
+        Path folder = parent(filesDir, titleId).resolve("user").resolve("savedata").resolve(GameKey.programId(titleId));
         List<String> names = new ArrayList<>();
         if (!Files.isDirectory(folder, NOFOLLOW)) return names;
         try (DirectoryStream<Path> children = Files.newDirectoryStream(folder)) {
@@ -235,7 +235,7 @@ final class SaveArchive {
             recover(filesDir, titleId);
             if (!slots(filesDir, titleId).contains(slot))
                 throw new IOException("This game has no save slot called " + slot + ". Start the game once, or restore a full backup ZIP.");
-            Path user = parent.resolve("user"), target = user.resolve("savedata").resolve(titleId).resolve(slot);
+            Path user = parent.resolve("user"), target = user.resolve("savedata").resolve(GameKey.programId(titleId)).resolve(slot);
             long oldSize = Files.size(target);
             byte[] oldHead, newHead;
             try (InputStream old = Files.newInputStream(target)) { oldHead = Streams.readUpTo(old, 4); }
@@ -246,7 +246,7 @@ final class SaveArchive {
             if (size > Math.max(oldSize * 8, 64 * 1024))
                 throw new IOException("This file (" + size + " bytes) is far larger than " + slot + " (" + oldSize + " bytes): it is probably not a save for this game.");
             copyTree(user, staged);
-            Files.copy(loose, staged.resolve("savedata").resolve(titleId).resolve(slot), StandardCopyOption.REPLACE_EXISTING);
+            Files.copy(loose, staged.resolve("savedata").resolve(GameKey.programId(titleId)).resolve(slot), StandardCopyOption.REPLACE_EXISTING);
             commit(filesDir, titleId, parent, staged);
         } finally { cleanup(work); }
     }
@@ -260,7 +260,7 @@ final class SaveArchive {
      */
     static String restoreAzahar(File filesDir, String titleId, ImportPlan.Source source, String rootId) throws IOException {
         Path parent = parent(filesDir, titleId);
-        String high = titleId.substring(0, 8).toLowerCase(Locale.ROOT), low = titleId.substring(8).toLowerCase(Locale.ROOT);
+        String program = GameKey.programId(titleId), high = program.substring(0, 8).toLowerCase(Locale.ROOT), low = program.substring(8).toLowerCase(Locale.ROOT);
         String[] chain = {"title", high, low, "data"};
         List<ImportPlan.Entry[]> found = new ArrayList<>();
         List<String> where = new ArrayList<>();
@@ -305,7 +305,7 @@ final class SaveArchive {
             Path user = parent.resolve("user");
             recover(filesDir, titleId);
             if (exists(user)) copyTree(user, staged); else Files.createDirectories(savedata);
-            Path target = savedata.resolve(titleId);
+            Path target = savedata.resolve(program);
             if (exists(target)) deleteTree(target);
             long[] totals = new long[3]; // entries, nonempty files, bytes
             copyFrom(source, slots, target, 0, totals);
@@ -315,7 +315,7 @@ final class SaveArchive {
                 byte[] format = Streams.readUpTo(in, 4097);
                 if (format.length == 0 || format.length > 4096) throw new IOException("Unexpected Azahar save metadata size: " + format.length);
                 checkWhole(metadata, format.length);
-                Files.write(savedata.resolve(titleId + ".format"), format);
+                Files.write(savedata.resolve(program + ".format"), format);
             }
             commit(filesDir, titleId, parent, staged);
         } finally { cleanup(work); }
@@ -531,7 +531,7 @@ final class SaveArchive {
     }
 
     private static Path parent(File filesDir, String title) throws IOException {
-        if (title == null || !title.matches("[0-9A-F]{16}")) throw new IOException("Invalid title ID");
+        if (!GameKey.valid(title)) throw new IOException("Invalid title ID");
         // Android's own filesDir goes through symlinks (/data/user/0 -> /data/data); only our folders must not.
         Path root = filesDir.toPath().toRealPath();
         Path saves = root.resolve("savedata"), parent = saves.resolve(title);

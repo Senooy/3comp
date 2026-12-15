@@ -21,6 +21,7 @@ pub mod ir_rst;
 pub mod keyboard;
 pub mod ldr_ro;
 pub mod mic;
+pub mod mii_resource;
 pub mod mii_selector;
 pub mod misc;
 pub mod nfc;
@@ -239,11 +240,14 @@ pub(crate) mod tests {
         };
         assert_eq!(is_registered(&mut system, 0x400), 0);
         assert_eq!(is_registered(&mut system, 0x101), 1);
+        assert_eq!(is_registered(&mut system, 0x402), 0);
         // PrepareToStartLibraryApplet(software keyboard)
         buffer.set(&mut system.memory, 0, Header::new(0x0018, 1, 0).0);
         buffer.set(&mut system.memory, 1, 0x401);
         handle_request(&mut system, Target::service("APT:A".into(), 0));
         assert_eq!(is_registered(&mut system, 0x400), 1);
+        assert_eq!(is_registered(&mut system, 0x401), 1);
+        assert_eq!(is_registered(&mut system, 0x402), 0);
     }
 
     /// local wireless has to fail the way it does with wireless switched
@@ -471,6 +475,6 @@ pub(crate) mod tests {
         assert_eq!(reply, [0, 0x402, 10, 0x84]);
         let mut answer = vec![0; 0x84];
         system.memory.read_bytes(page + 0xC00, &mut answer);
-        assert_eq!(answer, mii_selector::result());
+        assert_eq!(answer, mii_selector::result(&system.config.username, &system.config.miis));
     }
 }

@@ -19,7 +19,7 @@ final class EmblemGames {
     private EmblemGames() { }
 
     static final class Entry {
-        /** The title ID (16 uppercase hex digits). */
+        /** The game's key (GameKey): its title ID (16 uppercase hex digits), or a ROM hack's key under its base game's. */
         final String id;
         final String name;
         /** The few words the picker writes under it before it is set up. */
@@ -82,6 +82,11 @@ final class EmblemGames {
     // Fates Special Edition: a "No glow" is still to be made for its own code (PLAN.MD)
     static final Entry FATES = new Entry("0004000000179800", "Fire Emblem Fates", "Special Edition (US): all three paths", "CTR-P-BFZE", false,
             "16:9", new String[][]{{"60 fps", "Combat 60 fps"}}, true, false, false, false);
+    // V.O.W. Edition v23: Fates Special Edition's code and files rewritten under its title ID, so a cart of its own
+    // (a key of its own: its saves aren't Fates' saves). Its code takes the room Combat 60 fps is made in, so no combat
+    // row; 16:9 is made where it changes nothing. Its movies aren't known to HD movies.
+    static final Entry FATES_VOW = new Entry(GameKey.hack(FATES.id, "vow"), "Fire Emblem Fates: V.O.W. Edition",
+            "ROM hack: your Special Edition file and the hack's own files", FATES.code, false, "16:9", new String[0][], false, false, false, false);
     static final Entry POKEMON_X = pokemon("0004000000055D00", "Pokémon X", "CTR-P-EKJA", "16:9");
     static final Entry POKEMON_Y = pokemon("0004000000055E00", "Pokémon Y", "CTR-P-EK2A", "16:9");
     // setup_game.rs's ROM_HACK_TITLES: X's and Y's code rewritten under titles of their own, so none of X's or Y's rows
@@ -91,6 +96,10 @@ final class EmblemGames {
             "16:9", new String[0][], false, false, true, true);
     static final Entry ALPHA_SAPPHIRE = new Entry("000400000011C500", "Pokémon Alpha Sapphire", "US release", "CTR-P-ECLA", false,
             "16:9", new String[0][], false, false, true, true);
+    // Rutile Ruby and Star Sapphire: ORAS's files and item tables changed under its title IDs, none of its code, so
+    // each is a cart of its own with every row its base game has
+    static final Entry RUTILE_RUBY = orasHack(OMEGA_RUBY, "rutileruby", "Pokémon Rutile Ruby");
+    static final Entry STAR_SAPPHIRE = orasHack(ALPHA_SAPPHIRE, "starsapphire", "Pokémon Star Sapphire");
     static final Entry SUN = pokemon("0004000000164800", "Pokémon Sun", "CTR-P-BNDA", "16:9");
     static final Entry MOON = pokemon("0004000000175E00", "Pokémon Moon", "CTR-P-BNEA", "16:9");
     static final Entry ULTRA_SUN = pokemon("00040000001B5000", "Pokémon Ultra Sun", "CTR-P-A2AA", "16:9");
@@ -112,13 +121,37 @@ final class EmblemGames {
      * ir:rst only as a New 3DS.
      */
     static final java.util.Set<String> NEEDS_NEW_3DS_FOR_C_STICK = java.util.Collections.singleton(SMASH.id);
-    private static final Entry[] KNOWN = {AWAKENING, AWAKENING_EUR, ECHOES, FATES, POKEMON_X, X_LEGACY, POKEMON_Y, Y_LEGACY, OMEGA_RUBY, ALPHA_SAPPHIRE, SUN, MOON,
+    private static final Entry[] KNOWN = {AWAKENING, AWAKENING_EUR, ECHOES, FATES, FATES_VOW, POKEMON_X, X_LEGACY, POKEMON_Y, Y_LEGACY, OMEGA_RUBY, RUTILE_RUBY, ALPHA_SAPPHIRE,
+            STAR_SAPPHIRE, SUN, MOON,
             ULTRA_SUN, ULTRA_MOON, SMASH, KIRBY_ROBOBOT, KIRBY_TRIPLE, NSMB2, PAPER_MARIO, MARIO_KART,
             PERSONA_Q, PERSONA_Q2, MH_GENERATIONS};
     /** The known games, then the others the player set up, in the order they came (so a game's index stays). */
     static volatile Entry[] ALL = KNOWN;
     /** Where the others are kept: a line each, its title ID, cart code and name apart by tabs. */
     private static final String OTHERS_PREF = "other_games";
+
+    /** The game a ROM hack's cart is made from, or null for a game that is none. */
+    static Entry base(Entry e) { return GameKey.hack(e.id) ? entry(GameKey.programId(e.id)) : null; }
+
+    /** The ROM hacks 3comp knows that are set up from this game's file under its own title ID, each as a cart of its own. */
+    static List<Entry> hacksOf(Entry game) {
+        List<Entry> hacks = new ArrayList<>();
+        for (Entry e : KNOWN) if (base(e) == game) hacks.add(e);
+        return hacks;
+    }
+
+    /**
+     * The entry a setup installs: the game its file is (identified), or with hack (a ROM hack's key, or null) that
+     * hack, which the file must be the base game of.
+     */
+    static Entry setUpAs(Entry found, String hack) throws java.io.IOException {
+        if (hack == null) return found;
+        Entry wanted = entry(hack), from = wanted == null ? null : base(wanted);
+        if (from == null) throw new java.io.IOException("3comp knows no ROM hack called " + hack + ".");
+        if (found != from) throw new java.io.IOException(wanted.name + " is made from " + from.name + " (" + from.id + "); this file is "
+                + found.name + " (" + found.id + "). Choose your " + from.name + " file. Nothing was changed.");
+        return wanted;
+    }
 
     /** The entry of the game a file turned out to be: the known one, or one made from what the file says. */
     static Entry identified(String id, String code, String name) {
@@ -196,10 +229,16 @@ final class EmblemGames {
 
     /**
      * A Pokémon ROM hack with a title of its own, set up from the file its patcher builds from the player's cartridge:
-     * Pokémon's first-run defaults, no enhancements.
+     * Pokémon's first-run defaults, and none of its base game's rows (No Outlines is in the settings' enhancements).
      */
     private static Entry romHack(String id, String name, String code) {
         return new Entry(id, name, "ROM hack: patch your own cartridge with its patcher", code, false, null, new String[0][], false, false, true, false);
+    }
+
+    /** A ROM hack under Omega Ruby's or Alpha Sapphire's title ID that leaves the game's code as it is: its base game's rows. */
+    private static Entry orasHack(Entry base, String shortName, String name) {
+        return new Entry(GameKey.hack(base.id, shortName), name, "ROM hack: your " + base.name + " file and the hack's own files",
+                base.code, false, base.wide, base.combat, false, false, true, true);
     }
 
     /** A US release EmblemDS sets up as it is, with none of its own rows; wide is its 16:9 enhancement or null. */
@@ -224,10 +263,11 @@ final class EmblemGames {
 
     /**
      * The games the one-screen layout follows from scene to scene (oras-mods' one_screen::game, each at its own
-     * addresses): Gen 6 and its ROM hacks with titles of their own, and the Gen 7 games read on a run (not Moon yet).
+     * addresses): Gen 6 and its ROM hacks, and the Gen 7 games read on a run (not Moon yet).
      */
     static boolean oneScreen(Entry e) {
         return e == POKEMON_X || e == POKEMON_Y || e == X_LEGACY || e == Y_LEGACY || e == OMEGA_RUBY || e == ALPHA_SAPPHIRE
+                || e == RUTILE_RUBY || e == STAR_SAPPHIRE
                 || e == SUN || e == ULTRA_SUN || e == ULTRA_MOON;
     }
 
@@ -245,7 +285,7 @@ final class EmblemGames {
     /** Sun, Moon, Ultra Sun and Ultra Moon: the games with Start-to-skip cutscenes. */
     static boolean isGen7(String id) { Entry e = entry(id); return e == SUN || e == MOON || e == ULTRA_SUN || e == ULTRA_MOON; }
 
-    /** The installed games' title IDs. */
+    /** The installed games' keys. */
     static SortedSet<String> installed(Context c) { return GameImport.importedIds(c.getFilesDir()); }
 
     /** The entry a title ID belongs to, or null for a title EmblemDS doesn't play. */
@@ -263,8 +303,9 @@ final class EmblemGames {
     }
 
     /**
-     * Whether setup may take the game found in the player's file (identified). expected: the title ID of the game being
-     * set up again, which the file must be; null for a first setup, which takes whichever game the file is.
+     * Whether setup may take the game found in the player's file (identified). expected: the key of the game being
+     * set up again, which the file must be (for a ROM hack, its base game); null for a first setup, which takes
+     * whichever game the file is.
      */
     static void checkSetup(Entry e, String expected) throws java.io.IOException {
         String found = e.id;
@@ -272,7 +313,7 @@ final class EmblemGames {
         if (expected != null && wanted != null && wanted != e && wanted.name.equals(e.name)) throw new java.io.IOException("This file is the "
                 + e.region() + " release of " + e.name + " (" + found + "), not the " + wanted.region() + " release (" + expected + ") being set up"
                 + " again. Choose that release's file, or set up the " + e.region() + " release from its own cart in the game list. Nothing was changed.");
-        if (expected != null && !found.equalsIgnoreCase(expected)) throw new java.io.IOException("This file is " + e.name + " (" + found + "), not "
+        if (expected != null && !found.equalsIgnoreCase(GameKey.programId(expected))) throw new java.io.IOException("This file is " + e.name + " (" + found + "), not "
                 + (wanted != null ? wanted.name + " (" + expected + ")" : expected) + ". Choose that game's file to set it up again, or set up "
                 + e.name + " from the game list. Nothing was changed.");
     }

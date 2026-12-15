@@ -135,7 +135,7 @@ public final class GameImportCheck {
         // removing keeps everything that is not a mod part
         write(new File(parent, "textures/a.png"), "png");
         GameImport.swapParts(new File(parent, ".none"), parent, GameImport.MOD_PARTS, true, GameImport.MOVE, new boolean[1]);
-        File v = new File(work, "v"); require(!GameImport.hasMods(v, "ID")); write(new File(v, "data/mods/ID/exheader.bin"), "x"); require(GameImport.hasMods(v, "ID"));
+        File v = new File(work, "v"); require(!GameImport.hasMods(v, "00040000001B5100")); write(new File(v, "data/mods/00040000001B5100/exheader.bin"), "x"); require(GameImport.hasMods(v, "00040000001B5100"));
         require(new File(parent, "textures/a.png").isFile() && !new File(parent, "romfs").exists() && !new File(parent, "code.ips").exists());
         require(java.util.Arrays.stream(parent.list()).noneMatch(n -> n.contains(".previous-")));
     }

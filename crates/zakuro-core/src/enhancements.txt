@@ -150,6 +150,25 @@ D2000000 00000000
 60 FPS | rev0 | Reshiban | The whole game runs twice as fast with it.
 28C61A85 00000000
 
+# X and Y Legacy are made from X and Y with the v1.5 update, under title IDs of their own: their outline function
+# (0x362C00), the code around the edge pass's call (0x3759BC) and the edge pass (0x376840) are that update's, word for
+# word and at its addresses, so this is its No Outlines.
+= 000400000E4C3100 Pokémon X Legacy (ROM hack)
+No Outlines | rev5 | community | This removes character outlines without changing game speed.
+D3000000 00000000
+00362ED8 00000000
+00362EDC 00000000
+003759BC E320F000
+D2000000 00000000
+
+= 000400000E4C3200 Pokémon Y Legacy (ROM hack)
+No Outlines | rev5 | community | This removes character outlines without changing game speed.
+D3000000 00000000
+00362ED8 00000000
+00362EDC 00000000
+003759BC E320F000
+D2000000 00000000
+
 = 000400000008C300 Tomodachi Life (USA)
 60 FPS | rev2 | Hazerou | The game runs faster with it.
 D3000000 08000000

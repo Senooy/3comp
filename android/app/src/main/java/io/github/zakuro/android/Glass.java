@@ -115,9 +115,12 @@ final class Glass {
     private static final float MARK_GAP_EM = 0.35f;
 
     /** The app's mark. */
-    static Drawable mark(Context c) {
-        int id = c.getResources().getIdentifier(MARK_DRAWABLE, "drawable", c.getPackageName());
-        if (id == 0) throw new IllegalStateException("No drawable " + MARK_DRAWABLE + " in " + c.getPackageName());
+    static Drawable mark(Context c) { return drawable(c, MARK_DRAWABLE); }
+
+    /** One of the app's drawables (exalt/res), by name: these sources are also built without that folder. */
+    static Drawable drawable(Context c, String name) {
+        int id = c.getResources().getIdentifier(name, "drawable", c.getPackageName());
+        if (id == 0) throw new IllegalStateException("No drawable " + name + " in " + c.getPackageName());
         return c.getDrawable(id);
     }
 

@@ -39,7 +39,8 @@ The Fire Emblem games and Pokémon X, Y, Omega Ruby and Alpha Sapphire have had 
 | Pokémon Moon | US | ✅ | ✅ | No Outlines, skip cutscenes |
 | Pokémon Ultra Sun | US | ✅ | ✅ | One-screen layout, No Outlines, skip cutscenes |
 | Pokémon Ultra Moon | US | ✅ | ✅ | One-screen layout ¹, No Outlines, skip cutscenes |
-| Pokémon X Legacy, Y Legacy ² | ROM hack | – | – | One-screen layout |
+| Pokémon X Legacy, Y Legacy ² | ROM hack | – | – | One-screen layout, No Outlines |
+| Pokémon Rutile Ruby, Star Sapphire ³ | ROM hack | ✅ | ✅ | One-screen layout, No Outlines |
 | Super Smash Bros. for Nintendo 3DS | US | ✅ | – | – |
 | Kirby: Triple Deluxe | US | ✅ | – | – |
 | Kirby: Planet Robobot | US | ✅ | – | – |
@@ -50,6 +51,7 @@ The Fire Emblem games and Pokémon X, Y, Omega Ruby and Alpha Sapphire have had 
 - The Pokémon enhancements are made for the cartridge release and for its last update: 1.5 for X and Y, 1.4 for Omega Ruby and Alpha Sapphire, 1.2 for the others. Omega Ruby, Y, Sun, Moon and Ultra Moon haven't been played with that update yet.
 - ¹ Only without the game's update installed.
 - ² Patch your own cartridge with the hack's patcher.
+- ³ Add your Omega Ruby or Alpha Sapphire file, choose the ROM hack on setup's first page, and add the hack's own archive in the Extras step. It gets its own cart and saves beside the original game.
 
 These were also set up and started on a handheld, without enhancements of their own: New Super Mario Bros. 2, Mario Kart 7, Persona Q, Animal Crossing: New Leaf, Luigi's Mansion, and The Legend of Zelda: Ocarina of Time 3D and A Link Between Worlds.
 
@@ -160,7 +162,7 @@ See the release notes of each version on the [Releases page](../../releases) for
 
 ## Privacy
 
-3comp sends no telemetry. Update checks ask GitHub for the latest release and send nothing else.
+3comp sends no telemetry. Each time it starts, it asks GitHub for the latest release and sends nothing else; turn **Check for updates on boot** off in the picker's settings to stop that. Nothing is downloaded unless you choose Update.
 
 ## Reporting a bug
 

@@ -106,10 +106,15 @@ pub(crate) fn restore(registers: &mut [u32], saved: Saved) {
 /// target, where a transfer read the bottom screen from: Omega Ruby draws the bottom screen into a
 /// buffer taller than it and transfers it from some rows in.
 pub(crate) fn holds(buffer: u32, dimensions: u32, target: u32) -> bool {
-    let (width, height) = (dimensions & 0x7FF, ((dimensions >> 12) & 0x3FF) + 1);
     // RGBA8, the widest colour format, four bytes a pixel
-    let bytes = width * height * 4;
+    let bytes = pixels(dimensions) * 4;
     target.wrapping_sub(buffer) < bytes
+}
+
+/// the pixels of a buffer with GPUREG_FRAMEBUFFER_DIMENSIONS dimensions.
+pub(crate) fn pixels(dimensions: u32) -> u32 {
+    let (width, height) = (dimensions & 0x7FF, ((dimensions >> 12) & 0x3FF) + 1);
+    width * height
 }
 
 /// whether a draw's viewport is the bottom screen's, 240 by 320 as the buffer lies (turned a

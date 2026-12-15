@@ -92,7 +92,9 @@ final class ShaderPrecompile {
                 switch (answer.what) {
                     case MSG_PROGRESS:
                         String progress = answer.arg2 > 0 ? "Compiling shaders… " + answer.arg1 + " of " + answer.arg2 : "Starting the graphics driver…";
-                        if (!progress.equals(said)) ui.say(said = progress);
+                        if (progress.equals(said)) break;
+                        said = progress;
+                        if (answer.arg2 > 0) ui.say(progress, (double) answer.arg1 / answer.arg2); else ui.say(progress);
                         break;
                     case MSG_DONE:
                         return answer.getData().getString(TEXT);
@@ -129,7 +131,7 @@ final class ShaderPrecompile {
         }
         Bundle request = new Bundle();
         request.putString(FILES, c.getFilesDir().getAbsolutePath());
-        request.putString(ID, id);
+        request.putString(ID, GameKey.programId(id)); // the caches are named by the title ID (zakuro_gpu)
         request.putString(ADVANCED, game.getStringExtra("advanced"));
         request.putString(DRIVER_DIR, game.getStringExtra("driver_dir"));
         request.putString(DRIVER_NAME, game.getStringExtra("driver_name"));

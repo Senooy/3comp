@@ -1109,7 +1109,13 @@ pub fn run(app: &AndroidApp) -> Result<Ended, String> {
                 recompiled: settings.aot.then(|| launch.code.clone()),
                 require_recompiled: settings.aot,
                 new3ds: settings.new_3ds,
-                language: settings.language as u8,
+                language: settings.game_language(),
+                username: settings.console.username.clone(),
+                miis: zakuro_core::services::mii_selector::ImportedMiis::load(&settings.console.miis, &settings.console.mii),
+                mii_resource: Some(settings.console.miis.join(MII_RESOURCE)),
+                birthday: (settings.console.birth_month, settings.console.birth_day),
+                country: Some(settings.console.country).filter(|&id| id != 0),
+                sound_output: settings.console.sound_output,
                 slider_3d: settings.slider_3d,
                 skip_idle_loops: settings.skip_idle_loops,
                 request_wait_idle: settings.request_wait_idle,
@@ -1149,7 +1155,7 @@ pub fn run(app: &AndroidApp) -> Result<Ended, String> {
                 {
                     platform::message(
                         app,
-                        &format!("Enhancement unavailable for this title/build: {name}"),
+                        &format!("Enhancement unavailable for this title/build, or over this game's mods: {name}"),
                     );
                 }
             }
@@ -1618,6 +1624,8 @@ pub fn run(app: &AndroidApp) -> Result<Ended, String> {
     Ok(if destroyed { Ended::Destroyed } else { Ended::Stopped })
 }
 
+/// The Mii models and textures of the player's 3DS, beside the imported Miis (MiiAssets.FILE).
+const MII_RESOURCE: &str = "CFL_Res.dat";
 /// the .cia files in a folder, sorted (none when there is no such folder)
 /// Where ExaltSetup puts a game's decrypted update, in the game's data folder (ExaltSetup.INSTALLED_UPDATE).
 const INSTALLED_UPDATE: &str = "update/update.cia";

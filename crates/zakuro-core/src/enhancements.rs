@@ -326,6 +326,17 @@ mod tests {
         }
     }
 
+    /// X and Y Legacy have titles of their own and are made from X's and Y's v1.5 update, whose No Outlines they take.
+    #[test]
+    fn xy_legacy_have_the_updates_no_outlines() {
+        let outlines = |id, build: &str| for_title(id, build).into_iter().find(|code| code.name == "No Outlines").map(|code| code.lines);
+        for (hack, game) in [(0x0004_0000_0E4C_3100, 0x0004_0000_0005_5D00), (0x0004_0000_0E4C_3200, 0x0004_0000_0005_5E00)] {
+            let lines = outlines(hack, "rev5");
+            assert!(lines.is_some() && lines == outlines(game, "update 5"), "{hack:016X}");
+            assert!(outlines(hack, "rev0").is_none(), "{hack:016X}");
+        }
+    }
+
     /// Awakening USA's 16:9, relocated from the EUR code: its sites, and a cave in the text
     /// mapping's padding past the static-constructor table the game walks at boot.
     #[test]

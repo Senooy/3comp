@@ -46,11 +46,12 @@ final class StorageDialog {
         File[] files = imports.listFiles();
         if (files != null) for (File file : files) {
             String name = file.getName();
-            if (!name.matches("[0-9A-F]{16}\\.active(\\.bak)?")) continue;
+            String key = GameKey.ofPointer(name);
+            if (key == null) continue;
             if (!file.isFile() || file.length() > 128) throw new IOException("Cannot read the list of imported games, so nothing can be safely deleted.");
             String target = new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
             if (!target.matches(UUID)) throw new IOException("Cannot read the list of imported games, so nothing can be safely deleted.");
-            names.put(target, name.substring(0, 16));
+            names.put(target, key);
         }
         return names;
     }
@@ -65,7 +66,7 @@ final class StorageDialog {
         return found;
     }
     /** An import whose data/user is a real folder may hold saves from before saves moved out of imports: never offer it. */
-    private static boolean holdsSaves(File import_) {
+    static boolean holdsSaves(File import_) {
         File[] data = new File(import_, "data").listFiles();
         if (data != null) for (File file : data) if (file.getName().startsWith("user") && !Files.isSymbolicLink(file.toPath())) return true;
         return false;
@@ -90,7 +91,7 @@ final class StorageDialog {
             String game = GameMetadata.name(dir, id);
             for (File old : children(new File(dir, "code"), "title\\.so\\.previous-" + UUID, false))
                 items.add(new Item(old, "Previous native code: " + game, "The title.so this game used before it was last replaced. Deleting it means that replacement cannot be undone.", null));
-            File mods = new File(dir, "data/mods/" + id);
+            File mods = GameImport.modsDir(dir, id);
             for (File old : children(mods, "[A-Za-z0-9_.]+\\.previous-" + UUID, true)) {
                 String part = old.getName().substring(0, old.getName().indexOf(".previous-"));
                 items.add(new Item(old, "Previous " + part + ": " + game, "The " + part + " this game used before it was last replaced. Deleting it means that replacement cannot be undone.", null));
@@ -100,7 +101,7 @@ final class StorageDialog {
         }
         for (File dir : children(staging, UUID, true)) items.add(new Item(dir, "Unfinished import", "Files left behind by an import or replacement that did not finish.", null));
         // ExaltSetup.codeCache
-        for (File dir : children(new File(root, "code-cache"), "[0-9A-F]{16}", true)) {
+        for (File dir : children(new File(root, "code-cache"), GameKey.PATTERN, true)) {
             EmblemGames.Entry entry = EmblemGames.entry(dir.getName());
             items.add(new Item(dir, "Kept build files: " + (entry != null ? entry.name : dir.getName()),
                     "This game's compiled code from its last build, kept so that after an update of 3comp only what changed is compiled again.",
@@ -123,6 +124,14 @@ final class StorageDialog {
         return items;
     }
 
+    /** Deletes a file or folder; links inside are removed, never followed. */
+    static void deleteTree(File file) throws IOException {
+        Files.walkFileTree(file.toPath(), new SimpleFileVisitor<Path>() {
+            @Override public FileVisitResult visitFile(Path path, BasicFileAttributes attrs) throws IOException { Files.delete(path); return FileVisitResult.CONTINUE; }
+            @Override public FileVisitResult postVisitDirectory(Path dir, IOException error) throws IOException { if (error != null) throw error; Files.delete(dir); return FileVisitResult.CONTINUE; }
+        });
+    }
+
     /**
      * Deletes one listed item. {@code blocked} says why deleting must wait (null if it need not); it is asked under the pointer lock,
      * immediately before the delete. Symlinks inside are removed, never followed.
@@ -132,10 +141,7 @@ final class StorageDialog {
             String reason = blocked.get();
             if (reason != null) throw new IOException(reason);
             for (Item item : candidates(filesDir)) if (item.file.equals(target)) {
-                Files.walkFileTree(item.file.toPath(), new SimpleFileVisitor<Path>() {
-                    @Override public FileVisitResult visitFile(Path path, BasicFileAttributes attrs) throws IOException { Files.delete(path); return FileVisitResult.CONTINUE; }
-                    @Override public FileVisitResult postVisitDirectory(Path dir, IOException error) throws IOException { if (error != null) throw error; Files.delete(dir); return FileVisitResult.CONTINUE; }
-                });
+                deleteTree(item.file);
                 return;
             }
         }

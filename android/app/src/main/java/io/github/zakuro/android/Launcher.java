@@ -120,8 +120,8 @@ public final class Launcher extends Activity {
         }
         if (code == KeyEvent.KEYCODE_BUTTON_Y || code == KeyEvent.KEYCODE_BUTTON_X) {
             Object tag = getCurrentFocus() == null ? null : getCurrentFocus().getTag();
-            if (event.getAction() == KeyEvent.ACTION_UP && tag instanceof String && ((String) tag).matches("[0-9A-F]{16}\\..*")) {
-                String id = ((String) tag).substring(0, 16); if (code == KeyEvent.KEYCODE_BUTTON_Y) options(id); else saves(id);
+            if (event.getAction() == KeyEvent.ACTION_UP && tag instanceof String && ((String) tag).matches(GameKey.PATTERN + "\\..*")) {
+                String id = ((String) tag).substring(0, ((String) tag).indexOf('.')); if (code == KeyEvent.KEYCODE_BUTTON_Y) options(id); else saves(id);
             }
             return true;
         }
@@ -364,7 +364,7 @@ public final class Launcher extends Activity {
     private void showLibrary() { scan(); render(); }
     private void scan() {
         File[] files = new File(getFilesDir(), "imports").listFiles(); Set<String> found = new HashSet<>();
-        if (files != null) for (File file : files) if (file.getName().matches("[0-9A-F]{16}\\.active(\\.bak)?")) found.add(file.getName().substring(0, 16));
+        if (files != null) for (File file : files) { String key = GameKey.ofPointer(file.getName()); if (key != null) found.add(key); }
         DisplayManager displays = (DisplayManager) getSystemService(DISPLAY_SERVICE);
         boolean second = displays != null && displays.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION).length > 0;
         ids = new ArrayList<>(found); names.clear(); summaries.clear();
@@ -373,7 +373,7 @@ public final class Launcher extends Activity {
     }
     private String summary(String id, boolean second) {
         String summary = Math.max(1, Math.min(4, settings().getInt(id + ".resolution", 1))) + "× resolution";
-        try { if (new File(GameImport.active(this, id), "data/mods/" + id + "/textures").isDirectory()) summary += settings().getBoolean(id + ".textures", true) ? "  ·  HD textures on" : "  ·  HD textures off";
+        try { if (GameSettings.hasTextures(GameImport.active(this, id), id)) summary += settings().getBoolean(id + ".textures", true) ? "  ·  HD textures on" : "  ·  HD textures off";
             else summary += "  ·  Original textures";
         } catch (Exception e) { return "Files unavailable. Add this game again to repair it."; }
         return second ? summary + (GameSettings.load(this, id).flag("dual_display") ? "  ·  Second screen on" : "  ·  Second screen off") : summary;

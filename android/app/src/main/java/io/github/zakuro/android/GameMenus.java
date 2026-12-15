@@ -45,6 +45,8 @@ final class GameMenus {
         void openPage(String id);
         /** Start the game, as its cart would. */
         void play(String id);
+        /** The game is gone: show the games that are left, and what was said. */
+        void removed(String id, String said);
     }
 
     private static final int EXPORT_SAVES = 0x6100, RESTORE_SAVES = 0x6101, IMPORT_AZAHAR = 0x6102, PICK_DRIVER = 0x6103,
@@ -157,6 +159,23 @@ final class GameMenus {
                 .setType("application/zip").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), PICK_DRIVER));
         out.action("Precompile shaders", () -> precompile(id));
         return false;
+    }
+
+    /** Asks, then removes the game with its files (GameRemoval). */
+    void removeGame(String id) {
+        Context c = host.activity().getApplicationContext();
+        String name = EmblemGames.entry(id).name;
+        ask("Remove " + name + "? Its game file, DLC, update, mods, HD textures, HD movies and save states are deleted. Your in-game saves and settings are kept "
+                + "for when you set it up again." + (GameStorage.place(c, id) == GameStorage.Place.CARD_MISSING
+                ? "\n\nIts microSD card isn't in, so the files on the card stay there. Put the card in first to delete them too." : "")
+                + (id.equals(GamePicker.runningGame(c)) ? "\n\nIt is running: removing it ends it, and unsaved progress is lost." : ""),
+                // not changing: its question says save states are kept
+                new String[] {"Remove", "Cancel"}, new Runnable[] {() -> run(id, "Removing " + name + "…", () -> {
+                    if (id.equals(GamePicker.runningGame(c))) GamePicker.endGame(c);
+                    String removed = GameRemoval.remove(c, id);
+                    main.post(() -> host.removed(id, removed));
+                    return removed;
+                }), null});
     }
 
     /** The game's update, installed from a file or removed on the game's page. */
@@ -396,6 +415,14 @@ final class GameMenus {
 
     // --- the file pickers' answers ------------------------------------------------------------------------
 
+    /** The files a file picker that takes several answered with. */
+    static List<Uri> picked(Intent data) {
+        List<Uri> uris = new ArrayList<>();
+        if (data.getClipData() != null) for (int i = 0; i < data.getClipData().getItemCount(); i++) uris.add(data.getClipData().getItemAt(i).getUri());
+        else if (data.getData() != null) uris.add(data.getData());
+        return uris;
+    }
+
     /** A file picker's answer (from the picker's onActivityResult): true when it was one of these menus'. */
     boolean result(int request, int code, Intent data) {
         if (request < EXPORT_SAVES || request > PICK_VIDEO) return false;
@@ -403,9 +430,7 @@ final class GameMenus {
         picking = null;
         if (id == null || code != Activity.RESULT_OK || data == null) return true;
         Context c = host.activity().getApplicationContext();
-        List<Uri> uris = new ArrayList<>();
-        if (data.getClipData() != null) for (int i = 0; i < data.getClipData().getItemCount(); i++) uris.add(data.getClipData().getItemAt(i).getUri());
-        else if (data.getData() != null) uris.add(data.getData());
+        List<Uri> uris = picked(data);
         if (uris.isEmpty()) return true;
         Uri uri = uris.get(0);
         switch (request) {

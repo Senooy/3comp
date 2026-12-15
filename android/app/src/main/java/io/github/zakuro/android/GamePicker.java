@@ -123,14 +123,29 @@ public final class GamePicker extends Activity implements DisplayManager.Display
     private boolean lifting;
     private AlertDialog naming;
     private EditText nameField;
-    private PickerLayout.Entry editingFolder;
+    private NameEdit editing;
     private String nameDraft;
     // A folder points to a member so the current game and shortcuts retain their launch ID.
     private final List<Integer> tiles = new ArrayList<>();
     private static final int ADD_TILE = -1;
 
     /** The windows: over the top view (OPTIONS, MODS, ADD), or in the grid's place (SETTINGS, the app's own). */
-    private enum PickerWindow { NONE, OPTIONS, MODS, SETTINGS, FOLDER }
+    private enum PickerWindow {
+        NONE, OPTIONS, MODS, SETTINGS, CONSOLE, FOLDER;
+        /** In the grid's place, about no game. */
+        boolean onGrid() { return this == SETTINGS || this == CONSOLE; }
+    }
+    /** What Console Settings shows: its settings, or the choices of one. */
+    private enum ConsolePage { MAIN, MONTH, DAY, COUNTRY, LANGUAGE, MIIS, MII }
+    private ConsolePage consolePage = ConsolePage.MAIN;
+    private int consoleRow, chosenMonth;
+    private static final int PICK_MIIS = 0x6200, PICK_MII_ASSETS = 0x6201;
+    private boolean importingMiis, importingMiiAssets;
+    /** The Mii whose page is open, null for the page that removes them all, and the line in the list it came from. */
+    private Miis.Mii chosenMii;
+    private int miiRow;
+    /** The open window's footer button. */
+    private TextView closeButton;
     private PickerWindow window = PickerWindow.NONE;
     private final Map<String, String> windowValues = new HashMap<>();
     /** The open window's lines, what each does, and the pointed-at one; its cursor. */
@@ -154,6 +169,13 @@ public final class GamePicker extends Activity implements DisplayManager.Display
         @Override public void openPage(String id) { GamePicker.this.openPage(id); }
         @Override public void play(String id) {
             if (id.equals(installedId(game))) { closeWindow(); GamePicker.this.play(); }
+        }
+        @Override public void removed(String id, String said) {
+            logos.remove(id); details.remove(id); tileArt.remove(id); versions.remove(id);
+            if (isFinishing() || isDestroyed() || starting) return;
+            loadGames();
+            refreshGrid();
+            showNote(said);
         }
     });
     /** The window's note: a move's question, progress or outcome, or what an action said; null for none. */
@@ -305,6 +327,8 @@ public final class GamePicker extends Activity implements DisplayManager.Display
         if (!starting && !waitingForLaunchConsent && !isFinishing()) showSplash();
         if (splash == null && grid != null) grid.enter();
         playShortcut();
+        offerUpdate();
+        findMiiAssets();
         syncPlayback();
         IntentFilter status = new IntentFilter(Intent.ACTION_TIME_TICK);
         status.addAction(Intent.ACTION_TIME_CHANGED);
@@ -317,9 +341,9 @@ public final class GamePicker extends Activity implements DisplayManager.Display
     protected void onPause() {
         resumed = false;
         suspendNaming();
-        if (editingFolder != null) {
-            if (layout.rename(editingFolder, nameDraft)) PickerLayout.save(this, layout);
-            editingFolder = null;
+        if (editing != null) {
+            editing.save.accept(nameDraft);
+            editing = null;
             nameDraft = null;
         }
         restoreLift();
@@ -492,10 +516,10 @@ public final class GamePicker extends Activity implements DisplayManager.Display
     private boolean screensSwapped() { return Exalt.prefs(this).getBoolean(SWAP_SCREENS_PREF, false); }
 
     /** The lowest-numbered usable public display other than the activity's. */
-    private Display secondDisplay() {
-        int own = getDisplay() != null ? getDisplay().getDisplayId() : Display.DEFAULT_DISPLAY;
+    static Display secondDisplay(Activity activity) {
+        int own = activity.getDisplay() != null ? activity.getDisplay().getDisplayId() : Display.DEFAULT_DISPLAY;
         Display lowest = null;
-        for (Display d : displayManager.getDisplays()) {
+        for (Display d : activity.getSystemService(DisplayManager.class).getDisplays()) {
             int id = d.getDisplayId();
             if (id == own || !d.isValid() || d.getState() == Display.STATE_OFF || (d.getFlags() & Display.FLAG_PRIVATE) != 0) continue;
             if (lowest == null || id < lowest.getDisplayId()) lowest = d;
@@ -507,7 +531,7 @@ public final class GamePicker extends Activity implements DisplayManager.Display
     private boolean placeList() {
         if (!resumed || isFinishing() || isDestroyed() || starting || waitingForLaunchConsent) return false;
         Glass.Look wanted = Glass.look(this);
-        Display display = secondDisplay();
+        Display display = secondDisplay(this);
         boolean swapped = screensSwapped();
         String single = "one:" + layoutKey(this);
         String where = display == null ? single : "two:" + display.getDisplayId() + ":" + swapped + ":"
@@ -575,12 +599,12 @@ public final class GamePicker extends Activity implements DisplayManager.Display
         showGame();
         showStatus();
         if (window != PickerWindow.NONE) buildWindow();
-        if (editingFolder != null) {
+        if (editing != null) {
             // The replacement grid needs its own window token before the editor can attach.
             GameGrid host = grid;
             host.post(() -> {
-                if (resumed && host == grid && editingFolder != null && naming == null
-                        && layout.entries().contains(editingFolder)) nameFolder(editingFolder);
+                if (resumed && host == grid && editing != null && naming == null
+                        && editing.stillThere.getAsBoolean()) editName(editing);
             });
         }
         if (splashPlayed && splash == null && grid != null) grid.enter();
@@ -595,7 +619,7 @@ public final class GamePicker extends Activity implements DisplayManager.Display
         if (grid != null) { grid.release(); grid = null; }
         rows.clear(); rowActions.clear();
         volumeBar = null;
-        listColumn = null; noteText = null; windowScroll = null; windowCursor = null;
+        listColumn = null; noteText = null; closeButton = null; windowScroll = null; windowCursor = null;
         dismissSecondScreen();
     }
 
@@ -607,7 +631,7 @@ public final class GamePicker extends Activity implements DisplayManager.Display
         screen.dismiss();
     }
 
-    private static void fullscreen(Window window, View root) {
+    static void fullscreen(Window window, View root) {
         if (window == null) return;
         WindowManager.LayoutParams attrs = window.getAttributes();
         attrs.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
@@ -680,6 +704,8 @@ public final class GamePicker extends Activity implements DisplayManager.Display
             }
 
             @Override public void settings() { toggleWindow(PickerWindow.SETTINGS); }
+
+            @Override public void consoleSettings() { toggleWindow(PickerWindow.CONSOLE); }
         });
         screen.addView(grid, new FrameLayout.LayoutParams(-1, -1));
         return screen;
@@ -723,36 +749,60 @@ public final class GamePicker extends Activity implements DisplayManager.Display
     private void suspendNaming() {
         if (naming == null) return;
         if (naming.isShowing()) nameDraft = nameField.getText().toString();
-        else editingFolder = null;
+        else editing = null;
         naming.dismiss();
         naming = null;
         nameField = null;
     }
 
+    /** A name the player types: a folder's, or the console's. */
+    private static final class NameEdit {
+        final String title, current;
+        final android.text.InputFilter limit;
+        final java.util.function.Consumer<String> save;
+        /** Whether what is named still exists, when the editor comes back on another display. */
+        final java.util.function.BooleanSupplier stillThere;
+        NameEdit(String title, String current, android.text.InputFilter limit, java.util.function.Consumer<String> save,
+                java.util.function.BooleanSupplier stillThere) {
+            this.title = title; this.current = current; this.limit = limit; this.save = save; this.stillThere = stillThere;
+        }
+    }
+
     private void nameFolder(PickerLayout.Entry folder) {
+        editName(new NameEdit("Folder name", folder.name(), (src, start, end, dest, from, to) -> {
+            int room = PickerLayout.MAX_NAME_LENGTH - Character.codePointCount(dest, 0, from)
+                    - Character.codePointCount(dest, to, dest.length());
+            if (Character.codePointCount(src, start, end) <= room) return null;
+            return src.subSequence(start, Character.offsetByCodePoints(src, start, Math.max(0, room)));
+        }, name -> {
+            if (layout.rename(folder, name)) PickerLayout.save(this, layout);
+        }, () -> layout.entries().contains(folder)));
+    }
+
+    private void nameConsole() {
+        editName(new NameEdit("Console name", ConsoleSettings.name(this),
+                new android.text.InputFilter.LengthFilter(ConsoleSettings.MAX_NAME_LENGTH),
+                name -> ConsoleSettings.setName(this, name), () -> true));
+    }
+
+    private void editName(NameEdit edit) {
         // The grid may be in a non-focusable Presentation. Give the IME its own window on that display.
         Context c = grid.getContext();
         EditText field = new EditText(c);
         field.setSingleLine();
         field.setTextColor(look.ink);
         field.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
-        field.setFilters(new android.text.InputFilter[]{(src, start, end, dest, from, to) -> {
-            int room = PickerLayout.MAX_NAME_LENGTH - Character.codePointCount(dest, 0, from)
-                    - Character.codePointCount(dest, to, dest.length());
-            if (Character.codePointCount(src, start, end) <= room) return null;
-            return src.subSequence(start, Character.offsetByCodePoints(src, start, Math.max(0, room)));
-        }});
-        boolean restoring = editingFolder == folder && nameDraft != null;
-        field.setText(restoring ? nameDraft : folder.name());
+        field.setFilters(new android.text.InputFilter[]{edit.limit});
+        boolean restoring = editing == edit && nameDraft != null;
+        field.setText(restoring ? nameDraft : edit.current);
         FrameLayout inset = new FrameLayout(c);
         inset.setPadding(dp(c, 20), 0, dp(c, 20), 0); // the field in line with the title and buttons
         inset.addView(field);
-        AlertDialog dialog = Palette.question(c, false).setTitle("Folder name").setView(inset)
+        AlertDialog dialog = Palette.question(c, false).setTitle(edit.title).setView(inset)
                 .setPositiveButton("OK", (d, w) -> {
-                    if (layout.rename(folder, field.getText().toString())) {
-                        PickerLayout.save(this, layout);
-                        refreshGrid();
-                    }
+                    edit.save.accept(field.getText().toString());
+                    if (window == PickerWindow.NONE) refreshGrid();
+                    else fillWindow();
                 }).setNegativeButton("Cancel", null).create();
         Window editor = dialog.getWindow();
         editor.setType(WindowManager.LayoutParams.TYPE_APPLICATION_ATTACHED_DIALOG);
@@ -780,7 +830,7 @@ public final class GamePicker extends Activity implements DisplayManager.Display
             if (naming == dialog) {
                 naming = null;
                 nameField = null;
-                editingFolder = null;
+                editing = null;
                 nameDraft = null;
             }
             if (host == grid) host.naming(false);
@@ -788,15 +838,15 @@ public final class GamePicker extends Activity implements DisplayManager.Display
         try {
             dialog.show();
             naming = dialog;
-            editingFolder = folder;
+            editing = edit;
             nameField = field;
             host.naming(true);
             field.requestFocus();
             if (restoring) field.setSelection(field.length());
             else field.selectAll();
         } catch (WindowManager.InvalidDisplayException | WindowManager.BadTokenException e) {
-            // A display can disappear between the drop and its dialog. The default name is already saved.
-            Log.w(TAG, "Could not show folder name", e);
+            // A display can disappear between the drop and its dialog. The name stays as it was.
+            Log.w(TAG, "Could not show " + edit.title, e);
         }
     }
 
@@ -878,7 +928,7 @@ public final class GamePicker extends Activity implements DisplayManager.Display
             tiles.add(ADD_TILE);
         }
         if (!tiles.contains(game)) {
-            if (window != PickerWindow.SETTINGS) closeWindow();
+            if (!window.onGrid()) closeWindow();
             game = tiles.get(0);
         }
         if (window == PickerWindow.FOLDER && chosenFolder() == null) closeWindow();
@@ -996,7 +1046,7 @@ public final class GamePicker extends Activity implements DisplayManager.Display
 
     private boolean windowAvailable(PickerWindow which) {
         if (grid != null && grid.carrying()) return false;
-        if (which == PickerWindow.SETTINGS) return grid != null;
+        if (which.onGrid()) return grid != null;
         if (which == PickerWindow.FOLDER) return chosenFolder() != null;
         if (chosenFolder() != null) return false;
         return installedId(game) != null;
@@ -1010,18 +1060,19 @@ public final class GamePicker extends Activity implements DisplayManager.Display
         window = which;
         bPressedHere = false;
         selected = 0;
-        if (which == PickerWindow.SETTINGS) sound(MenuSounds.Sound.SETTINGS);
+        if (which.onGrid()) sound(MenuSounds.Sound.SETTINGS);
         buildWindow();
     }
 
     private void buildWindow() {
         PickerWindow which = window;
         if (!windowAvailable(which)) { closeWindow(); return; }
-        Context c = which == PickerWindow.SETTINGS ? grid.getContext() : showcase.getContext();
+        Context c = which.onGrid() ? grid.getContext() : showcase.getContext();
         Glass.Content box = new Glass.Content(c);
         box.setBackground(Glass.pane(c, look, Glass.PANEL_RADIUS));
         box.setPadding(dp(c, 18), dp(c, 14), dp(c, 18), dp(c, 12));
         String title = which == PickerWindow.SETTINGS ? "3comp"
+                : which == PickerWindow.CONSOLE ? "Console Settings"
                 : which == PickerWindow.FOLDER ? chosenFolder().name()
                 : (which == PickerWindow.OPTIONS ? "Options" : "Mods / Textures") + "  ·  " + EmblemGames.shortName(EmblemGames.ALL[game]);
         TextView heading = which == PickerWindow.SETTINGS ? Glass.brand(c, look) : Glass.label(c, look, title, 20, Glass.SEMIBOLD, look.ink);
@@ -1046,7 +1097,7 @@ public final class GamePicker extends Activity implements DisplayManager.Display
         LinearLayout footer = new LinearLayout(c);
         footer.setGravity(Gravity.CENTER_VERTICAL | Gravity.END);
         footer.addView(Glass.label(c, look, "A  Choose", 13, Glass.MEDIUM, look.muted));
-        TextView close = Glass.label(c, look, "B  Close", 13, Glass.MEDIUM, look.ink);
+        TextView close = closeButton = Glass.label(c, look, "", 13, Glass.MEDIUM, look.ink);
         close.setGravity(Gravity.CENTER);
         close.setBackground(Glass.control(c, look, Glass.CHIP_RADIUS, false));
         close.setMinHeight(dp(c, 48));
@@ -1055,9 +1106,9 @@ public final class GamePicker extends Activity implements DisplayManager.Display
         close.setFocusable(false);
         footer.addView(close);
         box.addView(footer, new LinearLayout.LayoutParams(-1, -2));
-        if (which == PickerWindow.SETTINGS) grid.showPage(box);
+        if (which.onGrid()) grid.showPage(box, which == PickerWindow.CONSOLE);
         else showcase.openWindow(box);
-        Glass.open(box, which == PickerWindow.SETTINGS);
+        Glass.open(box, which.onGrid());
         if (grid != null) grid.setActive(false);
         fillWindow();
     }
@@ -1071,12 +1122,13 @@ public final class GamePicker extends Activity implements DisplayManager.Display
         if (window == PickerWindow.NONE) return;
         window = PickerWindow.NONE;
         windowValues.clear();
+        consolePage = ConsolePage.MAIN;
         bPressedHere = false;
         confirmMove = null; note = null;
         rows.clear(); rowActions.clear();
         volumeBar = null;
         if (flashCursor == windowCursor) flashCursor = null;
-        listColumn = null; noteText = null; windowScroll = null; windowCursor = null;
+        listColumn = null; noteText = null; closeButton = null; windowScroll = null; windowCursor = null;
         menus.reset();
         if (showcase != null) showcase.closeWindow();
         if (grid != null) { grid.hidePage(); grid.setActive(true); }
@@ -1090,6 +1142,7 @@ public final class GamePicker extends Activity implements DisplayManager.Display
         volumeBar = null;
         if (listColumn == null) return;
         Context context = listColumn.getContext();
+        closeButton.setText(consolePage == ConsolePage.MAIN ? "B  Close" : "B  Back");
         listColumn.removeAllViews();
         noteText = Glass.label(context, look, note == null ? "" : note, 13, Glass.REGULAR, look.muted);
         noteText.setPadding(dp(context, 4), 0, dp(context, 4), dp(context, 4));
@@ -1106,6 +1159,7 @@ public final class GamePicker extends Activity implements DisplayManager.Display
         } else if (window == PickerWindow.OPTIONS) fillOptions(context);
         else if (window == PickerWindow.MODS) fillMods(context);
         else if (window == PickerWindow.SETTINGS) fillSettings(context);
+        else if (window == PickerWindow.CONSOLE) fillConsole(context);
         if (noteText.getText().length() == 0) noteText.setVisibility(View.GONE);
         showSelection();
     }
@@ -1138,6 +1192,7 @@ public final class GamePicker extends Activity implements DisplayManager.Display
             if (place == GameStorage.Place.INTERNAL && card) action(context, "Move to microSD card", () -> askMove(id, true));
             if (place == GameStorage.Place.CARD) action(context, "Move to Internal Storage", () -> askMove(id, false));
             action(context, "Add icon to launcher", () -> showNote(HomeShortcut.add(this, id)));
+            action(context, "Remove game", () -> menus.removeGame(id));
         }
     }
 
@@ -1155,9 +1210,14 @@ public final class GamePicker extends Activity implements DisplayManager.Display
             Exalt.prefs(this).edit().putBoolean(SWAP_SCREENS_PREF, !screensSwapped()).apply();
             if (!placeList()) fillWindow();
         });
+        action(context, "Console Settings", () -> openWindow(PickerWindow.CONSOLE));
         if (menuMusic != null) fillMusic(context);
         if (ExaltUpdater.available(this)) {
             heading(context, "Updates", "picker/icon_update.png");
+            setting(context, "Check for updates on boot", ExaltUpdater.checksAtStart(this) ? "On" : "Off", () -> {
+                ExaltUpdater.setChecksAtStart(this, !ExaltUpdater.checksAtStart(this));
+                fillWindow();
+            });
             action(context, "Check for updates", this::checkUpdate);
             // the only notes on this page are the update's: they belong by its line, not at the top of a long list
             listColumn.removeView(noteText);
@@ -1169,6 +1229,228 @@ public final class GamePicker extends Activity implements DisplayManager.Display
             EmblemGames.setAutoStart(this, !EmblemGames.autoStart(this));
             fillWindow();
         });
+    }
+
+    /** Console Settings: what a 3DS keeps about its owner and itself, which games read as they start. */
+    private void fillConsole(Context context) {
+        switch (consolePage) {
+            case MONTH:
+                choices(context, "Month of birth", ConsoleSettings.MONTHS, ConsoleSettings.birthMonth(this) - 1, month -> {
+                    chosenMonth = month + 1;
+                    boolean same = chosenMonth == ConsoleSettings.birthMonth(this);
+                    openConsolePage(ConsolePage.DAY, same ? ConsoleSettings.birthDay(this) - 1 : 0);
+                });
+                return;
+            case DAY:
+                String[] days = new String[ConsoleSettings.daysIn(chosenMonth)];
+                for (int i = 0; i < days.length; i++) days[i] = birthday(chosenMonth, i + 1);
+                int day = chosenMonth == ConsoleSettings.birthMonth(this) ? ConsoleSettings.birthDay(this) - 1 : -1;
+                choices(context, "Day of birth", days, day, d -> {
+                    ConsoleSettings.setBirthday(this, chosenMonth, d + 1);
+                    closeConsolePage();
+                });
+                return;
+            case COUNTRY:
+                choice(context, "Automatic (the game's region)", country() == ConsoleSettings.AUTOMATIC_COUNTRY, () -> chooseCountry(ConsoleSettings.AUTOMATIC_COUNTRY));
+                heading(context, "Americas", null);
+                for (ConsoleSettings.Country c : ConsoleSettings.AMERICAS) choice(context, c.name, c.id == country(), () -> chooseCountry(c.id));
+                heading(context, "Europe, Australia and others", null);
+                for (ConsoleSettings.Country c : ConsoleSettings.EUROPE_AND_AUSTRALIA) choice(context, c.name, c.id == country(), () -> chooseCountry(c.id));
+                return;
+            case LANGUAGE:
+                choices(context, "Language", ConsoleSettings.LANGUAGES, ConsoleSettings.language(this), language -> {
+                    ConsoleSettings.setLanguage(this, language);
+                    closeConsolePage();
+                });
+                return;
+            case MIIS: fillMiis(context); return;
+            case MII:
+                heading(context, chosenMii == null ? (miis().size() == 1 ? "Remove the 1 Mii?" : "Remove all " + miis().size() + " Miis?") : chosenMii.name, null);
+                if (chosenMii != null) action(context, "Play as this Mii", () -> chooseMii(chosenMii.id));
+                action(context, chosenMii == null ? "Remove all" : "Remove", this::removeMii);
+                return;
+            default:
+        }
+        setting(context, "Miis", String.valueOf(miis().size()), () -> openConsolePage(ConsolePage.MIIS, 0));
+        setting(context, "Import Mii Assets", importingMiiAssets ? "Importing…" : MiiAssets.present(this) ? "Imported" : "None", this::pickMiiAssets);
+        setting(context, "Console name", ConsoleSettings.name(this), this::nameConsole);
+        setting(context, "Birthday", birthday(ConsoleSettings.birthMonth(this), ConsoleSettings.birthDay(this)),
+                () -> openConsolePage(ConsolePage.MONTH, ConsoleSettings.birthMonth(this) - 1));
+        setting(context, "Country", ConsoleSettings.countryName(country()), () -> openConsolePage(ConsolePage.COUNTRY, countryRow()));
+        setting(context, "Language", ConsoleSettings.LANGUAGES[ConsoleSettings.language(this)],
+                () -> openConsolePage(ConsolePage.LANGUAGE, ConsoleSettings.language(this)));
+        setting(context, "Sound output", ConsoleSettings.SOUND_OUTPUTS[ConsoleSettings.soundOutput(this)], () -> {
+            ConsoleSettings.setSoundOutput(this, (ConsoleSettings.soundOutput(this) + 1) % ConsoleSettings.SOUND_OUTPUTS.length);
+            fillWindow();
+        });
+        lines(context).say("Games read these when they start. A country only counts in games of its own region, and a game can have its own language in its settings.");
+    }
+
+    /** The Miis: import more, and which one the player plays as. */
+    private void fillMiis(Context context) {
+        List<Miis.Mii> miis = miis();
+        String mine = ConsoleSettings.mii(this);
+        action(context, importingMiis ? "Importing…" : "Import Miis (.cfsd, .ffsd)", this::pickMiis);
+        if (miis.size() >= Miis.CONSOLE_ROOM) lines(context).say("A 3DS has room for " + Miis.CONSOLE_ROOM
+                + " Miis: games get the one you play as, then as many of the others as fit.");
+        if (!MiiAssets.present(this)) lines(context).say("Miis are drawn from 3comp's own parts, made for the console's own Mii, so other Miis won't look like themselves. Import Mii Assets, in Console Settings, takes the 3DS's own from a game of yours that has them, as Animal Crossing: New Leaf does.");
+        heading(context, "Play as", null);
+        choice(context, ConsoleSettings.name(this) + " (the console's own)", mine.isEmpty(), () -> chooseMii(""));
+        for (Miis.Mii mii : miis) choice(context, mii.name, mii.id.equals(mine), () -> openMii(mii));
+        if (miis.isEmpty()) return;
+        heading(context, "Remove", null);
+        action(context, "Remove all Miis", () -> openMii(null));
+    }
+
+    private void openMii(Miis.Mii mii) {
+        chosenMii = mii;
+        miiRow = selected;
+        openConsolePage(ConsolePage.MII, 0);
+    }
+
+    private List<Miis.Mii> miis() {
+        try { return Miis.list(Miis.folder(this)); }
+        catch (java.io.IOException e) { throw new IllegalStateException("Could not read the imported Miis", e); }
+    }
+
+    private void chooseMii(String id) {
+        ConsoleSettings.setMii(this, id);
+        if (consolePage == ConsolePage.MII) backFromConsolePage();
+        else fillWindow();
+    }
+
+    private void removeMii() {
+        try {
+            if (chosenMii == null) Miis.removeAll(Miis.folder(this));
+            else Miis.remove(Miis.folder(this), chosenMii.id);
+        } catch (java.io.IOException e) { showNote("Could not remove: " + e.getMessage()); return; }
+        if (chosenMii == null || chosenMii.id.equals(ConsoleSettings.mii(this))) ConsoleSettings.setMii(this, "");
+        backFromConsolePage();
+    }
+
+    private void pickMiis() {
+        if (importingMiis) return;
+        try {
+            startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+                    .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true), PICK_MIIS);
+        } catch (android.content.ActivityNotFoundException e) { showNote("No file picker is available."); }
+    }
+
+    private void importMiis(Intent picked) {
+        List<android.net.Uri> files = GameMenus.picked(picked);
+        if (files.isEmpty()) return;
+        Context app = getApplicationContext();
+        importingMiis = true;
+        if (window == PickerWindow.CONSOLE) fillWindow();
+        new Thread(() -> {
+            String result;
+            try { result = Miis.add(app, files).summary(); }
+            catch (java.io.IOException | RuntimeException e) { // a file's provider throws what it likes
+                android.util.Log.w("Miis", "Mii import", e);
+                result = "Mii import failed: " + e.getMessage();
+            }
+            String said = result;
+            handler.post(() -> {
+                importingMiis = false;
+                if (isDestroyed()) return;
+                if (window == PickerWindow.CONSOLE) fillWindow();
+                showNote(said);
+                note = null; // said once
+            });
+        }, "mii-import").start();
+    }
+
+    /** Takes the Mii assets from an installed game, once one has them. */
+    private void findMiiAssets() {
+        if (MiiAssets.present(this)) return;
+        Context app = getApplicationContext();
+        new Thread(() -> {
+            String id = MiiAssets.fromInstalled(app);
+            if (id != null) handler.post(() -> miiAssetsDone("Mii assets imported from " + EmblemGames.entry(id).name + "."));
+        }, "mii-assets").start();
+    }
+
+    private void pickMiiAssets() {
+        if (importingMiiAssets) return;
+        try {
+            startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), PICK_MII_ASSETS);
+        } catch (android.content.ActivityNotFoundException e) { showNote("No file picker is available."); }
+    }
+
+    private void importMiiAssets(android.net.Uri file) {
+        if (file == null) return;
+        Context app = getApplicationContext();
+        importingMiiAssets = true;
+        if (window == PickerWindow.CONSOLE) fillWindow();
+        new Thread(() -> {
+            String result;
+            try { result = MiiAssets.add(app, file); }
+            catch (java.io.IOException | RuntimeException e) { // a file's provider throws what it likes
+                android.util.Log.w("Miis", "Mii assets import", e);
+                result = e.getMessage() == null ? e.toString() : e.getMessage();
+            }
+            String said = result;
+            handler.post(() -> { importingMiiAssets = false; miiAssetsDone(said); });
+        }, "mii-assets").start();
+    }
+
+    private void miiAssetsDone(String said) {
+        if (isDestroyed()) return;
+        if (window == PickerWindow.CONSOLE) fillWindow();
+        showNote(said);
+        note = null; // said once
+    }
+
+    private static String birthday(int month, int day) { return ConsoleSettings.MONTHS[month - 1] + " " + day; }
+
+    private int country() { return ConsoleSettings.country(this); }
+
+    private void chooseCountry(int id) {
+        ConsoleSettings.setCountry(this, id);
+        closeConsolePage();
+    }
+
+    /** The chosen country's line in its list, after Automatic. */
+    private int countryRow() {
+        int row = 1;
+        for (List<ConsoleSettings.Country> region : List.of(ConsoleSettings.AMERICAS, ConsoleSettings.EUROPE_AND_AUSTRALIA))
+            for (ConsoleSettings.Country c : region) {
+                if (c.id == country()) return row;
+                row++;
+            }
+        return 0;
+    }
+
+    /** A setting's choices in the place of Console Settings' lines, the one at row pointed at. */
+    private void openConsolePage(ConsolePage page, int row) {
+        if (consolePage == ConsolePage.MAIN) consoleRow = selected;
+        consolePage = page;
+        selected = row;
+        fillWindow();
+    }
+
+    /** One page back: from a Mii's to the list, else to Console Settings' lines. */
+    private void backFromConsolePage() {
+        if (consolePage != ConsolePage.MII) { closeConsolePage(); return; }
+        openConsolePage(ConsolePage.MIIS, miiRow);
+    }
+
+    private void closeConsolePage() {
+        consolePage = ConsolePage.MAIN;
+        selected = consoleRow;
+        fillWindow();
+    }
+
+    private void choices(Context context, String title, String[] names, int current, java.util.function.IntConsumer choose) {
+        heading(context, title, null);
+        for (int i = 0; i < names.length; i++) {
+            int index = i;
+            choice(context, names[i], i == current, () -> choose.accept(index));
+        }
+    }
+
+    private void choice(Context context, String label, boolean current, Runnable run) {
+        setting(context, label, current ? "\u2713" : "", run);
     }
 
     /** The settings page's menu music: on or off, its volume (left and right move the slider), and which track. */
@@ -1311,12 +1593,22 @@ public final class GamePicker extends Activity implements DisplayManager.Display
         finish();
     }
 
-    private void checkUpdate() {
-        UpdatePrompt.check(this, new UpdatePrompt.Window() {
+    private void checkUpdate() { UpdatePrompt.check(this, updateWindow()); }
+
+    /** The update check at the app's start, once the splash and the first-run question are out of the way. */
+    private void offerUpdate() {
+        if (!resumed || splash != null || starting || waitingForLaunchConsent || isFinishing()) return;
+        if (ExaltTelemetry.available(this) && ExaltTelemetry.consent(this) == null) return;
+        if (UpdatePrompt.claimStartCheck(this)) UpdatePrompt.checkAtStart(this, updateWindow());
+    }
+
+    private UpdatePrompt.Window updateWindow() {
+        return new UpdatePrompt.Window() {
             @Override public void say(String message) { showNote(message); }
             @Override public AlertDialog.Builder question() { return Palette.question(GamePicker.this, false); }
             @Override public void show(AlertDialog dialog) { dialog.show(); }
-        });
+            @Override public boolean ready() { return resumed && !starting && !moving && !menus.busy(); }
+        };
     }
 
     private void action(Context context, String label, Runnable run) {
@@ -1415,7 +1707,7 @@ public final class GamePicker extends Activity implements DisplayManager.Display
     /** What an action said: in the open window's note, else (no window open) for a moment over the picker. */
     private void showNote(String text) {
         TextView line = noteText;
-        if (line == null) { android.widget.Toast.makeText(this, text, android.widget.Toast.LENGTH_LONG).show(); return; }
+        if (line == null) { UpdatePrompt.toast(this, text); return; }
         note = text;
         line.setText(text);
         line.setVisibility(View.VISIBLE);
@@ -1457,7 +1749,11 @@ public final class GamePicker extends Activity implements DisplayManager.Display
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
-        menus.result(request, result, data);
+        if (request != PICK_MIIS && request != PICK_MII_ASSETS) menus.result(request, result, data);
+        else if (result == RESULT_OK && data != null) {
+            if (request == PICK_MIIS) importMiis(data);
+            else importMiiAssets(data.getData());
+        }
     }
 
     @Override public void onWindowFocusChanged(boolean hasFocus) {
@@ -1547,6 +1843,7 @@ public final class GamePicker extends Activity implements DisplayManager.Display
         if (inputLocked() || moving) return;
         sound(MenuSounds.Sound.BACK);
         if (confirmMove != null) { confirmMove = null; note = null; refill(); }
+        else if (consolePage != ConsolePage.MAIN) backFromConsolePage();
         else if (window != PickerWindow.NONE) {
             if (!menus.back()) closeWindow();
         } else if (!menus.busy() && (grid == null || !grid.back())) finish();
@@ -1757,6 +2054,7 @@ public final class GamePicker extends Activity implements DisplayManager.Display
         if (resumed && grid != null) grid.enter();
         syncPlayback();
         playShortcut();
+        offerUpdate();
     }
 
     /** Auto-start has no cart animation, but may still have layers to stage. */
@@ -1791,6 +2089,8 @@ public final class GamePicker extends Activity implements DisplayManager.Display
     private void open(Intent game, String id, boolean auto) {
         if (isFinishing() || isDestroyed()) return;
         if (!resumed) { pendingOpen = () -> open(game, id, auto); return; }
+        // straight into a game as the app starts: the picker is never seen, so the game makes the update check
+        if (auto && runningGame(this) == null && UpdatePrompt.claimStartCheck(this)) game.putExtra(Game.EXTRA_CHECK_UPDATE, true);
         try { GameLaunch.start(this, game); }
         catch (RuntimeException e) { Log.w(TAG, "Starting " + id, e); startFailed(id, e.getMessage(), auto); return; }
         // the art goes in onDestroy, once the fade to the game is over: let go of it here and the fade starts from a
@@ -1822,6 +2122,8 @@ public final class GamePicker extends Activity implements DisplayManager.Display
                 if (grid != null && splash == null) grid.enter();
             }
             showStartNote(cardOut ? GameStorage.CARD_OUT : reason == null ? "The game couldn't start." : reason);
+            // the app started into a game that failed: the picker is up now, and nothing has checked yet
+            offerUpdate();
             return;
         }
         if (reason != null) android.widget.Toast.makeText(this, reason, android.widget.Toast.LENGTH_LONG).show();

@@ -222,7 +222,7 @@ final class GameImport {
         File data = new File(stage, "data"); mkdir(data);
         File user = new File(context.getFilesDir(), "savedata/" + titleId + "/user"); mkdir(user);
         Os.symlink(user.getAbsolutePath(), new File(data, "user").getAbsolutePath());
-        android.util.AtomicFile pointer = new android.util.AtomicFile(new File(imports, titleId + ".active"));
+        android.util.AtomicFile pointer = new android.util.AtomicFile(pointer(context, titleId));
         synchronized (POINTER_LOCK) {
             FileOutputStream stream = null;
             try {
@@ -444,7 +444,7 @@ final class GameImport {
         return card != null ? new File(card, "imports") : new File(context.getFilesDir(), "component-imports");
     }
     private static void validId(String id) throws IOException {
-        if (id == null || !id.matches("[0-9A-F]{16}")) throw new IOException("Invalid game ID");
+        if (!GameKey.valid(id)) throw new IOException("Invalid game ID");
     }
     static String replaceCode(android.content.Context context, String id, Uri uri, Progress progress) throws Exception {
         validId(id); File version = active(context, id);
@@ -485,7 +485,7 @@ final class GameImport {
     static String replaceTextures(android.content.Context context, String id, Uri tree, Progress progress) throws Exception {
         validId(id); File version = active(context, id);
         DocumentsSource source = new DocumentsSource(context.getContentResolver(), tree);
-        ImportPlan plan = ImportPlan.texturePack(source, DocumentsContract.getTreeDocumentId(tree), id);
+        ImportPlan plan = ImportPlan.texturePack(source, DocumentsContract.getTreeDocumentId(tree), GameKey.programId(id));
         recoverTextures(context, version, id);
         return swapIn(context, id, version, source, plan, progress, false, 0, false, "textures");
     }
@@ -504,13 +504,13 @@ final class GameImport {
         }
     }
     private static String packPath(ImportPlan.Item item, String id) {
-        return item.destination.substring(("data/mods/" + id + "/textures/").length());
+        return item.destination.substring(("data/mods/" + GameKey.programId(id) + "/textures/").length());
     }
     static TextureImport inspectTextures(android.content.Context context, String id, ImportPlan.Source source, String rootId) throws Exception {
         validId(id); File version = active(context, id);
-        ImportPlan plan = ImportPlan.texturePack(source, rootId, id);
+        ImportPlan plan = ImportPlan.texturePack(source, rootId, GameKey.programId(id));
         recoverTextures(context, version, id);
-        File pack = new File(version, "data/mods/" + id + "/textures");
+        File pack = new File(modsDir(version, id), "textures");
         TextureImport found = new TextureImport(id, version, source, plan, pack.isDirectory());
         Map<String, List<String>> installed = found.installed ? PackMerge.installed(pack) : Collections.<String, List<String>>emptyMap();
         Set<String> clashKeys = new HashSet<>();
@@ -543,7 +543,7 @@ final class GameImport {
                     mkdir(parent);
                 }
                 PackMerge.recover(parent, stageParent(context, version), MOVE);
-                PackMerge.add(parent, stage, new File(stage, "data/mods/" + id + "/textures"),
+                PackMerge.add(parent, stage, new File(modsDir(stage, id), "textures"),
                         overwrite ? pack.clashPaths : Collections.<String>emptyList(), MOVE, uncertain);
             }
         } finally { if (!uncertain[0]) remove(stage); }
@@ -563,7 +563,7 @@ final class GameImport {
         try { recoverTextures(context, version, id); }
         catch (IOException damaged) { synchronized (PackMerge.LOCK) { PackMerge.forget(modsDir(version, id)); } }
         synchronized (POINTER_LOCK) {
-            File pack = new File(active(context, id), "data/mods/" + id + "/textures");
+            File pack = new File(modsDir(active(context, id), id), "textures");
             File gone = new File(pack.getParentFile(), "textures.removed-" + UUID.randomUUID());
             if (pack.exists()) { Files.move(pack.toPath(), gone.toPath()); remove(gone); }
         }
@@ -578,7 +578,7 @@ final class GameImport {
      * ponytail: a static flag instead of a new parameter through Launcher; one import runs at a time.
      */
     static volatile boolean addToMods;
-    static File modsDir(File version, String id) { return new File(version, "data/mods/" + id); }
+    static File modsDir(File version, String id) { return new File(version, "data/mods/" + GameKey.programId(id)); }
     static boolean hasMods(File version, String id) {
         for (String part : MOD_PARTS) if (new File(modsDir(version, id), part).exists()) return true;
         return false;
@@ -587,10 +587,10 @@ final class GameImport {
         validId(id); File version = active(context, id);
         boolean add = addToMods; addToMods = false;
         String folder = folderName(context.getContentResolver(), tree);
-        if (folder.matches("[0-9A-Fa-f]{16}") && !folder.equalsIgnoreCase(id))
+        if (folder.matches("[0-9A-Fa-f]{16}") && !folder.equalsIgnoreCase(GameKey.programId(id)))
             throw new IOException("This mod folder is for game " + folder.toUpperCase(Locale.ROOT) + ", not this one.");
         DocumentsSource source = new DocumentsSource(context.getContentResolver(), tree);
-        ImportPlan plan = ImportPlan.romfsMod(source, DocumentsContract.getTreeDocumentId(tree), folder, id);
+        ImportPlan plan = ImportPlan.romfsMod(source, DocumentsContract.getTreeDocumentId(tree), folder, GameKey.programId(id));
         return installMod(context, id, version, source, plan, progress, add);
     }
     /** Remove a game's mods (not its texture pack). All or nothing; the old parts are deleted once every part has gone. */
@@ -668,7 +668,7 @@ final class GameImport {
         File stage = componentStage(context, plan, reserve, version); boolean[] uncertain = {false};
         try {
             copy(source, plan, stage, progress);
-            File staged = new File(stage, "data/mods/" + id), parent = new File(version, "data/mods/" + id); mkdir(parent);
+            File staged = modsDir(stage, id), parent = modsDir(version, id); mkdir(parent);
             if (add) parts = mergeStaged(stage, staged, parent, parts);
             synchronized (POINTER_LOCK) {
                 if (!active(context, id).equals(version)) throw new IOException("The game changed while importing. Select it again.");
@@ -749,10 +749,10 @@ final class GameImport {
                 + "). It runs, but rebuild it with zakuro-build-title for better performance.\n\n" : "";
         return note + identity("title.so", sha256(code));
     }
-    /** Title IDs that have an import pointer (the same rule the library uses). */
+    /** The installed games' keys (GameKey): those that have an import pointer (the same rule the library uses). */
     static SortedSet<String> importedIds(File filesDir) {
         File[] files = new File(filesDir, "imports").listFiles(); SortedSet<String> found = new TreeSet<>();
-        if (files != null) for (File file : files) if (file.getName().matches("[0-9A-F]{16}\\.active(\\.bak)?")) found.add(file.getName().substring(0, 16));
+        if (files != null) for (File file : files) { String key = GameKey.ofPointer(file.getName()); if (key != null) found.add(key); }
         return found;
     }
     static void remove(File file) {
@@ -772,10 +772,12 @@ final class GameImport {
         }
         return version;
     }
+    /** The file that names the title's active version; while there is one, the game is installed (importedIds). */
+    static File pointer(android.content.Context context, String id) { return new File(context.getFilesDir(), "imports/" + id + ".active"); }
     /** The title's active version folder as its pointer names it, its files not checked (they may be on a card that is out). */
     static File pointed(android.content.Context context, String id) throws IOException {
         File imports = new File(context.getFilesDir(), "imports");
-        android.util.AtomicFile pointer = new android.util.AtomicFile(new File(imports, id + ".active"));
+        android.util.AtomicFile pointer = new android.util.AtomicFile(pointer(context, id));
         String name;
         synchronized (POINTER_LOCK) {
             try (InputStream in = pointer.openRead()) {

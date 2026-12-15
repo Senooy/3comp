@@ -19,6 +19,9 @@ pub(crate) const APPLICATION: u32 = 0x300;
 /// the id a title asks IsRegistered about for whatever library applet it
 /// may have running.
 const ANY_LIBRARY_APPLET: u32 = 0x400;
+/// the ids titles start library applets by.
+const LIBRARY_APPLETS_FIRST: u32 = 0x401;
+const LIBRARY_APPLETS_LAST: u32 = 0x4FF;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Parameter {
@@ -231,10 +234,17 @@ pub fn handle(system: &mut System, buffer: &CommandBuffer, header: Header) -> bo
         // asked about exists. any library applet is there only while the
         // title prepares or runs one, a title told one is there cancels it
         // and waits for it to close, Yo-kai Watch 2 as it starts
+        // a library applet asked about by its own id likewise, Mario Tennis
+        // Open prepares the Mii selector only when told it isn't there yet
         0x0009 => {
             let applet = buffer.get(&mut system.memory, 1);
             let apt = &system.services.apt;
-            let registered = applet != ANY_LIBRARY_APPLET || apt.library_applet.is_some() || apt.keyboard.is_some();
+            let registered = match applet {
+                ANY_LIBRARY_APPLET => apt.library_applet.is_some() || apt.keyboard.is_some(),
+                super::keyboard::APPLET_ID if apt.keyboard.is_some() => true,
+                LIBRARY_APPLETS_FIRST..=LIBRARY_APPLETS_LAST => apt.library_applet == Some(applet),
+                _ => true,
+            };
             buffer.reply(&mut system.memory, 0x0009, &[registered as u32]);
             true
         }
@@ -323,7 +333,7 @@ pub fn handle(system: &mut System, buffer: &CommandBuffer, header: Header) -> bo
         }
         // StartLibraryApplet(applet id, size, handle, buffer). the keyboard
         // stays open until the frontend answers for it, the Mii selector
-        // picks the console's Mii and any other applet closes as soon as it
+        // picks the owner's Mii and any other applet closes as soon as it
         // starts and hands back a blank result the size of what it was
         // given, which is what Citra's applets do.
         0x001E => {
@@ -339,8 +349,8 @@ pub fn handle(system: &mut System, buffer: &CommandBuffer, header: Header) -> bo
                 return true;
             }
             let result = if super::mii_selector::APPLET_IDS.contains(&applet) {
-                log::info!("apt: the Mii selector picks the console's Mii");
-                super::mii_selector::result()
+                log::info!("apt: the Mii selector picks the owner's Mii");
+                super::mii_selector::result(&system.config.username, &system.config.miis)
             } else {
                 log::info!(
                     "apt: library applet 0x{applet:03X} started with {} bytes, closing it right away",

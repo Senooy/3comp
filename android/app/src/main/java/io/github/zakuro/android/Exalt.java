@@ -73,6 +73,25 @@ final class Exalt {
         }
     }
 
+    /**
+     * Refuses to build, stage or start a ROM hack's cart (GameKey.hack) without the hack. The hack is the layers that
+     * change the game's code: with none switched on, the cart would be its base game over the hack's saves.
+     */
+    static void requireHack(Context c, String id) throws IOException {
+        if (!GameKey.hack(id)) return;
+        for (Layer l : list(c, id)) {
+            if (!l.on) continue;
+            File layer = new File(layers(c, id), l.name);
+            for (String part : new String[]{"code", "ips"}) {
+                File[] patches = new File(layer, part).listFiles(File::isFile);
+                if (patches != null && patches.length > 0) return;
+            }
+        }
+        EmblemGames.Entry game = EmblemGames.entry(id);
+        throw new IOException((game == null ? id : game.name) + " is a ROM hack: it runs only with the hack's own files, and none that change "
+                + "the game's code are switched on. Switch the hack back on in Mods, or set the game up again and add the hack's files in the Extras step.");
+    }
+
     private static File dirtyLayers(File home) { return new File(home, ".needs-staging"); }
 
     static boolean layersDirty(File home) { return dirtyLayers(home).exists(); }
@@ -117,6 +136,7 @@ final class Exalt {
      * game's code library (title.so) is built from them, so they change together (ExaltSetup.rebuild).
      */
     static void apply(Context c, String id, boolean withCode) throws Exception {
+        requireHack(c, id);
         synchronized (GameImport.POINTER_LOCK) {
             File parent = GameImport.modsDir(GameImport.active(c, id), id), home = layers(c, id);
             GameImport.mkdir(parent);
@@ -577,7 +597,7 @@ final class Exalt {
             String own = root.name.toLowerCase(Locale.ROOT);
             boolean layout = own.equals("mods") || own.equals("luma") || own.equals("titles") || own.equals("load") || own.equals("romfs") || own.equals("romfs_ext");
             String packName = safeName(layout && archiveName != null && !archiveName.isEmpty() ? archiveName : root.name);
-            ModLayout.Result mod = ModLayout.detect(source, root, packName, id, productCode(c, id));
+            ModLayout.Result mod = ModLayout.detect(source, root, packName, GameKey.programId(id), productCode(c, id));
             if (mod == null) {
                 // a texture pack may come as ZIPs inside the picked archive or folder (Fates' combined HD pack)
                 NestedZipSource pack = new NestedZipSource(source, GameImport.zipTemp(c, archiveName == null));

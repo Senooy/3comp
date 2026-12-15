@@ -1,7 +1,7 @@
 //! cfg:u, system configuration blocks (language, region, user name).
 
 use crate::kernel::ipc::{CommandBuffer, Header};
-use crate::System;
+use crate::{Config, System};
 
 /// region codes as cfg reports them.
 pub const REGION_JAPAN: u8 = 0;
@@ -10,6 +10,37 @@ pub const REGION_EUROPE: u8 = 2;
 
 /// language codes.
 pub const LANGUAGE_ENGLISH: u8 = 1;
+
+/// sound output modes.
+pub const SOUND_MONO: u8 = 0;
+pub const SOUND_STEREO: u8 = 1;
+pub const SOUND_SURROUND: u8 = 2;
+
+const COUNTRY_JAPAN: u8 = 1;
+const COUNTRY_UNITED_STATES: u8 = 49;
+const COUNTRY_UNITED_KINGDOM: u8 = 110;
+
+/// the country the console is in. a console only offers the countries of its
+/// region, and the region here follows the title, so a country of another
+/// region gives way to the region's own.
+pub fn country(config: &Config) -> u8 {
+    let (countries, usual) = match config.region {
+        REGION_JAPAN => (COUNTRY_JAPAN..=COUNTRY_JAPAN, COUNTRY_JAPAN),
+        REGION_USA => (8..=52, COUNTRY_UNITED_STATES),
+        _ => (64..=127, COUNTRY_UNITED_KINGDOM),
+    };
+    config.country.filter(|id| countries.contains(id)).unwrap_or(usual)
+}
+
+/// a name in UTF-16, as many units as there is room for.
+pub fn put_name(out: &mut [u8], name: &str) {
+    for (i, unit) in name.encode_utf16().take(out.len() / 2).enumerate() {
+        out[i * 2..i * 2 + 2].copy_from_slice(&unit.to_le_bytes());
+    }
+}
+
+/// a user name's ten characters, in bytes.
+pub const USERNAME_SIZE: usize = 20;
 
 /// the console region a title is for, from the last letter of its product
 /// code, which Nintendo gives the destination: J Japan, P Europe, and the
@@ -138,18 +169,13 @@ fn write_config_block(system: &mut System, block_id: u32, out: u32, size: u32) {
         }
         // user name, UTF-16, 0x1C bytes, ten characters and the end.
         0x000A_0000 => {
-            let name: Vec<u16> = system.config.username.encode_utf16().take(10).collect();
-            for (i, unit) in name.iter().enumerate() {
-                if i * 2 + 1 < data.len() {
-                    data[i * 2..i * 2 + 2].copy_from_slice(&unit.to_le_bytes());
-                }
-            }
+            let length = data.len().min(USERNAME_SIZE);
+            put_name(&mut data[..length], &system.config.username);
         }
         // birthday, month then day.
         0x000A_0001 => {
             if data.len() >= 2 {
-                data[0] = 1;
-                data[1] = 1;
+                (data[0], data[1]) = system.config.birthday;
             }
         }
         // system language.
@@ -161,11 +187,7 @@ fn write_config_block(system: &mut System, block_id: u32, out: u32, size: u32) {
         // country info, the last byte is the country code.
         0x000B_0000 | 0x000B_0001 => {
             if data.len() >= 4 {
-                data[3] = if system.config.region == REGION_USA {
-                    49 // united States
-                } else {
-                    110 // united Kingdom
-                };
+                data[3] = country(&system.config);
             }
         }
         // EULA version.
@@ -177,10 +199,10 @@ fn write_config_block(system: &mut System, block_id: u32, out: u32, size: u32) {
         }
         // parental controls, disabled.
         0x000C_0000 => {}
-        // sound output mode, 1 = stereo.
+        // sound output mode.
         0x0007_0001 => {
             if !data.is_empty() {
-                data[0] = 1;
+                data[0] = system.config.sound_output;
             }
         }
         // stereoscopic 3D settings.
@@ -215,6 +237,46 @@ mod tests {
         // the trailing padding the header holds, and a title that names none.
         assert_eq!(region_for_product_code("CTR-P-AG5P\0\0\0\0\0"), REGION_EUROPE);
         assert_eq!(region_for_product_code(""), REGION_USA);
+    }
+
+    /// the owner's settings reach a title through their blocks, a name
+    /// longer than ten characters cut there.
+    #[test]
+    fn the_consoles_settings_are_in_their_blocks() {
+        let (mut system, buffer) = system_with_thread();
+        system.config.username = "Littleroot Town".into();
+        system.config.birthday = (11, 21);
+        system.config.country = Some(18);
+        system.config.sound_output = SOUND_MONO;
+        let out = buffer.address() + 0x200;
+        let mut block = |id: u32, size: usize| {
+            write_config_block(&mut system, id, out, size as u32);
+            let mut data = vec![0; size];
+            system.memory.read_bytes(out, &mut data);
+            data
+        };
+        let mut name = vec![0; 0x1C];
+        put_name(&mut name[..], "Littleroot");
+        assert_eq!(block(0x000A_0000, 0x1C), name);
+        assert_eq!(block(0x000A_0001, 2), [11, 21]);
+        assert_eq!(block(0x000B_0000, 4), [0, 0, 0, 18]);
+        assert_eq!(block(0x0007_0001, 1), [SOUND_MONO]);
+    }
+
+    /// a country counts only in its own region, any other title sees its
+    /// region's usual one.
+    #[test]
+    fn a_country_is_of_the_titles_region() {
+        let mut config = Config::default();
+        let mut seen = |region, chosen| {
+            (config.region, config.country) = (region, chosen);
+            country(&config)
+        };
+        assert_eq!(seen(REGION_USA, None), 49);
+        assert_eq!(seen(REGION_USA, Some(18)), 18);
+        assert_eq!(seen(REGION_EUROPE, Some(18)), 110);
+        assert_eq!(seen(REGION_EUROPE, Some(65)), 65);
+        assert_eq!(seen(REGION_JAPAN, Some(18)), 1);
     }
 
     /// a country's info comes back as it went in, the united kingdom's

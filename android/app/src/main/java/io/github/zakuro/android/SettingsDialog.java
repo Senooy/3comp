@@ -200,7 +200,7 @@ final class SettingsDialog {
                     .setMessage("Removes compiled GPU shaders for this game. The next play recompiles them, which can cause brief stutters.")
                     .setPositiveButton("Clear", (d, w) -> {
                         // compiled pipelines, what they were precompiled for, the pipelines a game used, and its vertex programs
-                        String id = settings.id.toUpperCase(Locale.ROOT);
+                        String id = GameKey.programId(settings.id).toUpperCase(Locale.ROOT);
                         long bytes = 0; boolean any = false;
                         for (String file : new String[] {"pipelines/" + id + ".bin", "pipelines/" + id + ".precompiled", "pipelines/" + id + ".keys", "programs/" + id + ".bin"}) {
                             File cache = new File(activity.getFilesDir(), "cache/zakuro/" + file);
@@ -467,7 +467,10 @@ final class SettingsDialog {
                 case "frame_generation_multiplier": values = new float[]{2, 4}; names = new String[]{"2×", "4×"}; break;
                 case "frame_generation_flow": values = new float[]{25, 50, 75, 100}; names = new String[]{"25%", "50%", "75%", "100%"}; break;
                 case "region": values = new float[]{-1, 0, 1, 2, 3, 4, 5, 6}; names = new String[]{"Automatic", "Japan", "USA", "Europe", "Australia", "China", "Korea", "Taiwan"}; break;
-                default: values = new float[]{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11}; names = new String[]{"Japanese", "English", "French", "German", "Italian", "Spanish", "Chinese (Simplified)", "Korean", "Dutch", "Portuguese", "Russian", "Chinese (Traditional)"};
+                default:
+                    values = new float[ConsoleSettings.LANGUAGES.length + 1]; names = new String[values.length];
+                    values[0] = GameSettings.CONSOLE_LANGUAGE; names[0] = "Same as console";
+                    for (int i = 1; i < values.length; i++) { values[i] = i - 1; names[i] = ConsoleSettings.LANGUAGES[i - 1]; }
             }
             int index = -1; for (int i = 0; i < values.length; i++) if (Math.abs(values[i] - draft.number(setting.key)) < 0.01f) index = i;
             Button choose = button(setting.label + " · " + (index >= 0 ? names[index] : draft.values.get(setting.key)));

@@ -402,14 +402,17 @@ pub(crate) struct CodeLayout {
 }
 
 impl CodeLayout {
-    /// the layout exheader describes, none when its numbers overflow or a
-    /// segment says it is bigger than its pages, which no game's exheader
-    /// does and a broken mod's can.
+    /// the layout exheader describes, none when its numbers overflow or
+    /// .text or .rodata says it is bigger than its pages, which no game's
+    /// exheader does and a broken mod's can. .data may: a mod that grows the
+    /// game's code leaves .data's pages as they were and makes its size
+    /// reach over the old BSS (Fire Emblem Fates' code expansion does), and
+    /// the BSS, which starts at the end of .data's pages, then holds it.
     pub(crate) fn of(exheader: &ExHeader) -> Option<CodeLayout> {
         let mut paged = 0u32;
-        for segment in [exheader.text, exheader.rodata, exheader.data] {
+        for (segment, ends_at_its_pages) in [(exheader.text, true), (exheader.rodata, true), (exheader.data, false)] {
             let bytes = segment.num_pages.checked_mul(PAGE_SIZE)?;
-            if segment.size > bytes {
+            if ends_at_its_pages && segment.size > bytes {
                 return None;
             }
             segment.address.checked_add(bytes)?;
@@ -525,7 +528,44 @@ fn map_code(system: &mut System, title: &Title) -> Result<bool, LoadError> {
         }
     }
 
+    if modded {
+        // where an address is in the image, which goes on flat from .text
+        // through the BSS
+        let image_offset = |addr: u32| {
+            let mut before = 0;
+            for (_, info, _, source_offset) in segments {
+                let within = addr.wrapping_sub(info.address);
+                if within < info.num_pages * PAGE_SIZE {
+                    return Some((source_offset + within) as usize);
+                }
+                before = source_offset + info.num_pages * PAGE_SIZE;
+            }
+            let within = addr.wrapping_sub(bss_start);
+            (within < bss_size).then(|| (before + within) as usize)
+        };
+        let original = title.code()?;
+        let byte = |image: &[u8], at: usize| image.get(at).copied().unwrap_or(0);
+        let changed = |addr: u32| image_offset(addr).is_some_and(|at| byte(&code, at) != byte(&original, at));
+        drop_enhancements_over_changed_code(&mut system.cheats, changed);
+    }
+
     Ok(modded)
+}
+
+/// takes out the enhancements whose code writes where a mod changed the
+/// game's code. they were made for the game's own code: over a mod's they
+/// would patch instructions that are no longer the ones they replace, or put
+/// a cave in the padding the mod put its own code in (Fates' Combat 60 fps
+/// and the V.O.W. Edition hack both use 0x610200). the player is told the
+/// enhancement can't be used, as for one made for another build.
+fn drop_enhancements_over_changed_code(cheats: &mut Vec<crate::cheats::Cheat>, changed: impl Fn(u32) -> bool) {
+    cheats.retain(|cheat| {
+        let over = cheat.builtin.then(|| cheat.fixed_writes().into_iter().find(|&(addr, bytes)| (0..bytes).any(|i| changed(addr.wrapping_add(i))))).flatten();
+        if let Some((addr, _)) = over {
+            log::warn!("enhancement {} is left out, it writes at 0x{addr:08X}, where a mod changed the game's code", cheat.name);
+        }
+        over.is_none()
+    });
 }
 
 fn map_stack(system: &mut System, stack_size: u32) {
@@ -648,6 +688,42 @@ mod tests {
         std::fs::remove_file(rom).unwrap();
     }
 
+    /// a mod whose exheader.bin leaves .data's pages alone and makes its size
+    /// reach over the old BSS has its code in memory there, and its BSS past
+    /// that, the way Fire Emblem Fates' code expansion lays it.
+    #[test]
+    fn code_in_a_data_segment_grown_past_its_pages_lands_after_them() {
+        let rom = rom("grown-data", &[0; 8]);
+        let data_dir = std::env::temp_dir().join(format!("zakuro-loader-{}-grown-data", std::process::id()));
+        let mods = crate::mods::dir(&data_dir, PROGRAM_ID);
+        std::fs::create_dir_all(&mods).unwrap();
+        // the text in one page, .data in one page but three pages long, and
+        // 0x10 bytes of BSS after those three
+        let mut exheader = vec![0; 0x400];
+        put(&mut exheader, 0x10, &[0x0010_0000u32, 1, 8].map(u32::to_le_bytes).concat());
+        put(&mut exheader, 0x20, &[0x0010_1000u32, 0, 0].map(u32::to_le_bytes).concat());
+        put(&mut exheader, 0x30, &[0x0010_1000u32, 1, 0x3000].map(u32::to_le_bytes).concat());
+        put(&mut exheader, 0x3C, &0x10u32.to_le_bytes());
+        std::fs::write(mods.join("exheader.bin"), &exheader).unwrap();
+        let mut code = vec![0; 0x4000];
+        put(&mut code, 0x3FF0, &[0x33; 16]);
+        std::fs::write(mods.join("code.bin"), &code).unwrap();
+
+        let layout = CodeLayout::of(&ExHeader::parse(&exheader).unwrap()).unwrap();
+        assert_eq!((layout.bss_start, layout.bss_size), (0x0010_2000, 0x3000));
+        let config = Config { data_dir: Some(data_dir.clone()), ..Config::default() };
+        let mut system = load(&rom, config).unwrap();
+        let mut read = [0; 16];
+        system.memory.read_bytes(0x0010_3FF0, &mut read);
+        assert_eq!(read, [0x33; 16]);
+        // the BSS after the grown .data is mapped, and zero
+        system.memory.read_bytes(0x0010_4000, &mut read);
+        assert_eq!(read, [0; 16]);
+
+        std::fs::remove_dir_all(data_dir).unwrap();
+        std::fs::remove_file(rom).unwrap();
+    }
+
     /// a game given its update runs the update's code, and has its DLC,
     /// and an update or DLC of another game is left out.
     #[test]
@@ -683,6 +759,22 @@ mod tests {
         assert!(is_dlc_of(0x0004_008C_000A_0500, 0x0004_0000_000A_0500));
         assert!(is_dlc_of(0x0004_008C_001B_4000, 0x0004_0000_001B_4000));
         assert!(!is_dlc_of(0x0004_008C_0017_9400, 0x0004_0000_001B_4000));
+    }
+
+    /// an enhancement that writes where a mod changed the game's code is
+    /// left out, one that writes elsewhere and the player's own cheats stay.
+    #[test]
+    fn an_enhancement_over_code_a_mod_changed_is_left_out() {
+        use crate::cheats::Cheat;
+        let cheat = |name: &str, line: &str, builtin: bool| {
+            let mut cheat = Cheat::new(name, vec![line.to_owned()], Vec::new());
+            cheat.builtin = builtin;
+            cheat
+        };
+        // the last byte of the first one's word is the mod's
+        let mut cheats = vec![cheat("cave", "00610200 E12FFF1E", true), cheat("hook", "00106190 E3A00001", true), cheat("mine", "00610200 00000000", false)];
+        drop_enhancements_over_changed_code(&mut cheats, |addr| addr == 0x0061_0203);
+        assert_eq!(cheats.iter().map(|cheat| cheat.name.as_str()).collect::<Vec<_>>(), ["hook", "mine"]);
     }
 
     /// a game with an enhancement for its build has it among its cheats,

@@ -85,6 +85,42 @@ impl Cheat {
     pub fn lines(&self) -> &[String] {
         &self.lines
     }
+
+    /// the memory its code writes whenever it runs, each range its address
+    /// and bytes: the writes and E patches at an offset the code sets
+    /// itself. a write at an offset read from memory is left out, where it
+    /// lands can't be told without running the code.
+    pub(crate) fn fixed_writes(&self) -> Vec<(u32, u32)> {
+        let mut writes = Vec::new();
+        let mut offset = Some(0u32);
+        let mut n = 0;
+        while n < self.code.len() {
+            let Some(line) = self.code[n] else {
+                n += 1;
+                continue;
+            };
+            match line.kind {
+                0x0..=0x2 => writes.extend(offset.map(|offset| (line.address.wrapping_add(offset), [4, 2, 1][line.kind as usize]))),
+                0xB => offset = None,
+                0xD2 => offset = Some(0),
+                0xD3 => offset = Some(line.value),
+                0xD6..=0xD8 => {
+                    let size = [4, 2, 1][(line.kind - 0xD6) as usize];
+                    writes.extend(offset.map(|offset| (line.value.wrapping_add(offset), size)));
+                    offset = offset.map(|offset| offset.wrapping_add(size));
+                }
+                0xDC => offset = offset.map(|offset| offset.wrapping_add(line.value)),
+                0xE => {
+                    writes.extend(offset.map(|offset| (line.address.wrapping_add(offset), line.value)));
+                    // its data, which is not code
+                    n += line.value.div_ceil(8) as usize;
+                }
+                _ => {}
+            }
+            n += 1;
+        }
+        writes
+    }
 }
 
 /// the file of a title's cheats.
@@ -476,6 +512,16 @@ mod tests {
 
     /// an enhancement turned off puts back what it overwrote, but not a
     /// byte the game changed since, and a player's cheat keeps what it wrote.
+    /// the writes a code makes wherever it runs are told from its lines,
+    /// at the offsets it sets, an E patch's data not taken for code, and
+    /// none past an offset it reads from memory.
+    #[test]
+    fn the_writes_at_offsets_a_code_sets_itself_are_told() {
+        let lines = ["00100000 11111111", "D3000000 00200000", "10000010 00002222", "E0000020 00000009", "00300000 00300000", "20300000 00000000", "DC000000 00000100", "20000000 00000033", "D2000000 00000000", "B0400000 00000000", "00000000 44444444"];
+        let cheat = Cheat::new("writes", lines.map(str::to_owned).to_vec(), Vec::new());
+        assert_eq!(cheat.fixed_writes(), [(0x0010_0000, 4), (0x0020_0010, 2), (0x0020_0020, 9), (0x0020_0100, 1)]);
+    }
+
     #[test]
     fn an_enhancement_turned_off_puts_back_what_it_overwrote() {
         use crate::memory::{MemoryRegion, MemoryState, Permission};

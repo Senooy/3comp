@@ -278,6 +278,29 @@ public final class ModLayoutCheck {
         r = detect(luma, US);
         check(r.layers.size() == 1 && files(r.layers.get(0)).equals(new TreeSet<>(Arrays.asList("romfs/a.bin", "code/code.ips"))), "luma " + names(r));
 
+        // a hack as Rutile Ruby ships: what it installs under luma/titles/<id>, and nearer the top a folder for PC tools
+        // with only the code in it, which is not the hack
+        final String omegaRuby = "000400000011C400", alphaSapphire = "000400000011C500";
+        File rutile = new File(base, "Rutile_Ruby_679");
+        file(rutile, "Extra_Files/ROM_Files/exefs/code.bin", "c"); file(rutile, "Extra_Files/ROM_Files/exefs/banner.bin", "b");
+        file(rutile, "Extra_Files/Tools/pk3DS.exe", "t"); file(rutile, "Change Log.txt", "l");
+        file(rutile, "luma/titles/" + omegaRuby.toLowerCase(Locale.ROOT) + "/code.bin", "c");
+        file(rutile, "luma/titles/" + omegaRuby.toLowerCase(Locale.ROOT) + "/romfs/a/0/1/3", "g");
+        r = detect(rutile, omegaRuby, "CTR-P-ECRA");
+        check(r.layers.size() == 1 && r.layers.get(0).name.equals("Pack") && files(r.layers.get(0)).equals(new TreeSet<>(Arrays.asList("code/code.bin", "romfs/a/0/1/3"))),
+                "rutile ruby " + names(r) + " " + files(r.layers.get(0)));
+        // its PC folder has no title ID: the other game must not take the code from there
+        try { detect(rutile, alphaSapphire, "CTR-P-ECLA"); throw new AssertionError("Omega Ruby's hack was accepted for Alpha Sapphire"); }
+        catch (IOException expected) { check(expected.getMessage().contains("other games"), expected.getMessage()); }
+        // the real ones, unpacked, when ORAS_HACKS names the folder that holds both: the code and 15 RomFS files each
+        String hacks = System.getenv("ORAS_HACKS");
+        if (hacks != null) for (String[] hack : new String[][]{{"Rutile_Ruby", omegaRuby, "CTR-P-ECRA"}, {"Star_Sapphire", alphaSapphire, "CTR-P-ECLA"}}) {
+            r = detect(new File(hacks, hack[0]), hack[1], hack[2]);
+            check(r.layers.size() == 1 && r.layers.get(0).files.size() == 16 && files(r.layers.get(0)).contains("code/code.bin") && r.notes.isEmpty(),
+                    "the unpacked " + hack[0] + ": " + names(r) + ", " + files(r.layers.get(0)) + ", notes " + r.notes);
+            System.out.println("the unpacked " + hack[0] + " is one layer of 16 files");
+        }
+
         // only another game's mod is refused, saying so
         File other = new File(base, "other");
         file(other, EU + "/romfs/b.bin", "b");
@@ -288,6 +311,24 @@ public final class ModLayoutCheck {
         File pack = new File(base, "pack");
         file(pack, "textures/a.png", "p");
         check(detect(pack, US) == null, "a texture pack is not a mod");
+
+        // a hack as a Luma folder with its files at the top, Japanese file names in it, as Fates' V.O.W. Edition ships:
+        // one layer with the code patch, the exheader that grows the code, and every RomFS file under its own name
+        final String fates = "0004000000179800";
+        File vow = new File(base, "VOW.v.23.5");
+        file(vow, "romfs/face/face/DLCエポニーヌ_bu.arc", "f"); file(vow, "romfs/GameData/GameData.bin.lz", "g");
+        file(vow, "code.ips", "PATCHEOF"); file(vow, "exheader.bin", "e");
+        r = detect(vow, fates, "CTR-P-BFZE");
+        check(r.layers.size() == 1 && r.layers.get(0).name.equals("VOW.v.23.5") && r.layers.get(0).changesCode(), "vow layers " + names(r));
+        check(files(r.layers.get(0)).equals(new TreeSet<>(Arrays.asList("code/code.ips", "code/exheader.bin", "romfs/GameData/GameData.bin.lz", "romfs/face/face/DLCエポニーヌ_bu.arc"))), "vow files " + files(r.layers.get(0)));
+        // the real one, unpacked, when VOW_FOLDER names it: 5,200 RomFS files and the two code files, nothing left out
+        String unpacked = System.getenv("VOW_FOLDER");
+        if (unpacked != null) {
+            r = detect(new File(unpacked), fates, "CTR-P-BFZE");
+            check(r.layers.size() == 1 && r.layers.get(0).files.size() == 5202 && r.notes.isEmpty(), "the unpacked hack: " + names(r) + ", " + r.layers.get(0).files.size() + " files, notes " + r.notes);
+            check(files(r.layers.get(0)).containsAll(Arrays.asList("code/code.ips", "code/exheader.bin", "romfs/face/face/DLCエポニーヌ_bu.arc")), "the unpacked hack's code files and Japanese names");
+            System.out.println("the unpacked V.O.W. Edition folder is one layer of 5202 files");
+        }
 
         copyBudget(base);
         stageDirtyLayers(base);

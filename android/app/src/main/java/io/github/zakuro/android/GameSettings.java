@@ -9,6 +9,8 @@ import java.util.*;
 /** Per-title typed settings. The advanced JSON keys are shared with the native frontend. */
 final class GameSettings {
     static final String[] GROUPS = {"Display", "Performance", "Controls", "Button mapping", "Motion", "Audio", "System", "Advanced"};
+    /** The language setting that follows the console's own (ConsoleSettings). */
+    static final int CONSOLE_LANGUAGE = -1;
     static final class Setting {
         final String key, label, group, help;
         final Object initial;
@@ -102,7 +104,7 @@ final class GameSettings {
         flag("Audio", "audio_queue_managed", "Keep sound in step with the picture", true, "Hold about 125 ms of sound, adjust playback a fraction of a percent to stay there, and stretch the sound instead of cutting out when the game falls behind. Off restores the 0.2.0 queue, which drifts up to 250 ms behind. Requires restart."),
         flag("Audio", "low_latency_audio", "Low-latency sound output", false, "Ask Android for its fast audio path, which plays sound sooner after the game makes it. On the AYN Thor a system equalizer blocks that path, so this changes nothing there. Requires restart."),
         number("System", "region", "Console region", -1, -1, 6, "Automatic uses the game's own region."),
-        number("System", "language", "Console language", 1, 0, 11, "Games only provide languages included in their release."),
+        number("System", "language", "Language", CONSOLE_LANGUAGE, CONSOLE_LANGUAGE, ConsoleSettings.LANGUAGES.length - 1, "The console's language is in Console Settings on the home screen. Games only provide languages included in their release."),
         flag("System", "new_3ds", "New 3DS Mode", false, "Changes the emulated console model and extra controls. Requires a restart."),
         flag("System", "skip_cutscenes", "Skip cutscenes (Start)", false, "Pokémon Sun, Moon, Ultra Sun and Ultra Moon: press Start during a cutscene to jump to its end. The story goes on as if it had played. Requires a restart."),
         flag("System", "bonus_box", "Unlock bonus box content", true, "Fire Emblem Awakening: every SpotPass bonus team, item, map and Double Duel challenger in Wireless > Bonus Box, as if delivered. A save keeps what it received. Requires a restart."),
@@ -139,7 +141,8 @@ final class GameSettings {
 
     private GameSettings(String id) { this.id = id; }
     static GameSettings from(Map<String, ?> prefs, String id) {
-        if (id == null || !id.matches("[0-9A-Fa-f]{16}")) throw new IllegalArgumentException("Invalid game ID");
+        // a title ID in either case, as it always took, or a ROM hack's key
+        if (id == null || !(id.matches("[0-9A-Fa-f]{16}") || GameKey.valid(id))) throw new IllegalArgumentException("Invalid game ID");
         GameSettings settings = new GameSettings(id);
         settings.name = prefs.get(id + ".name") instanceof String ? (String) prefs.get(id + ".name") : "";
         Object selectedDriver = prefs.get(id + ".driver");
@@ -168,7 +171,7 @@ final class GameSettings {
     }
     static GameSettings load(Context context, String id) {
         GameSettings settings = from(preferences(context).getAll(), id);
-        if (Exalt.is(context)) { settings.secondDisplayOnce(context); settings.deviceHudOnce(context); settings.oneScreenOnce(context); settings.newConsoleOnce(context); }
+        if (Exalt.is(context)) { settings.secondDisplayOnce(context); settings.deviceHudOnce(context); settings.oneScreenOnce(context); settings.newConsoleOnce(context); settings.consoleLanguageOnce(context); }
         return settings;
     }
     /**
@@ -229,15 +232,30 @@ final class GameSettings {
         SharedPreferences preferences = preferences(context);
         if (preferences.getBoolean(marker, false)) return;
         SharedPreferences.Editor edit = preferences.edit().putBoolean(marker, true);
-        if (EmblemGames.NEEDS_NEW_3DS_FOR_C_STICK.contains(id)) {
+        if (EmblemGames.NEEDS_NEW_3DS_FOR_C_STICK.contains(GameKey.programId(id))) {
             values.put("new_3ds", true);
             edit.putBoolean(id + ".advanced.new_3ds", true);
             android.util.Log.i("Zakuro", "New 3DS model turned on for " + id + ", which reads the C-stick only as one");
         }
         edit.commit();
     }
+    /**
+     * Once per game: English, which every game was saved with before the console had a language of its own, becomes
+     * the console's (English until the player changes it).
+     */
+    private void consoleLanguageOnce(Context context) {
+        String marker = id + CONSOLE_LANGUAGE_ONCE, key = id + ".advanced.language";
+        SharedPreferences preferences = preferences(context);
+        if (preferences.getBoolean(marker, false)) return;
+        SharedPreferences.Editor edit = preferences.edit().putBoolean(marker, true);
+        if (number("language") == 1) {
+            values.put("language", CONSOLE_LANGUAGE);
+            edit.putInt(key, CONSOLE_LANGUAGE);
+        }
+        edit.commit();
+    }
     private static final String DEVICE_HUD_ONCE = ".device_hud_from_clock", DUAL_DISPLAY_ONCE = ".dual_display_auto",
-            ONE_SCREEN_ONCE = ".one_screen_auto", NEW_CONSOLE_ONCE = ".new_3ds_auto";
+            ONE_SCREEN_ONCE = ".one_screen_auto", NEW_CONSOLE_ONCE = ".new_3ds_auto", CONSOLE_LANGUAGE_ONCE = ".console_language";
     /** For a reset: the next load makes the once-per-game choices above again. */
     static void forgetOnce(Context context, String id) {
         preferences(context).edit().remove(id + DEVICE_HUD_ONCE).remove(id + DUAL_DISPLAY_ONCE).remove(id + ONE_SCREEN_ONCE)
@@ -275,11 +293,11 @@ final class GameSettings {
         if (!edit.commit()) throw new IllegalStateException("Could not save game settings");
     }
     static boolean hasTextures(File version, String id) {
-        return version != null && new File(version, "data/mods/" + id + "/textures").isDirectory();
+        return version != null && new File(GameImport.modsDir(version, id), "textures").isDirectory();
     }
     /** HD movies imported for the game (mods/<id>/movies, see zakuro_gpu::movie). */
     static boolean hasMovies(File version, String id) {
-        return version != null && new File(version, "data/mods/" + id + "/movies/movies.json").isFile();
+        return version != null && new File(GameImport.modsDir(version, id), "movies/movies.json").isFile();
     }
     void apply(Intent intent, File version) {
         intent.putExtra("game_id", id); intent.putExtra("game_name", name);

@@ -279,6 +279,11 @@ final class GameStorage {
 
     private static boolean exists(File f) { return Files.exists(f.toPath(), LinkOption.NOFOLLOW_LINKS); }
 
+    /** A part on internal storage and the copies an interrupted move can leave beside it. */
+    static List<File> withMoveCopies(File part) {
+        return java.util.Arrays.asList(part, new File(part.getPath() + COPYING), new File(part.getPath() + SWITCHING));
+    }
+
     private static File switching(Part p) { return new File(p.internal.getParentFile(), p.internal.getName() + SWITCHING); }
 
     /**

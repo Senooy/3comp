@@ -57,6 +57,7 @@ final class ExaltUpdater {
     private static final String APK_NAME = "3comp";
     /** The release this app refused after its download matched: tag, SHA-256 and reason on three lines (Exalt.prefs). */
     private static final String REFUSED = "update_refused";
+    private static final String CHECK_AT_START = "update_check_at_start";
     private static final Pattern SHA256 = Pattern.compile("(?i)sha-?256\\W{0,6}([0-9a-f]{64})");
 
     private ExaltUpdater() { }
@@ -68,6 +69,11 @@ final class ExaltUpdater {
     }
 
     static boolean available(Context c) { return repo(c).matches("[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"); }
+
+    /** Whether each start of the app looks for a newer release; on until the player turns it off. */
+    static boolean checksAtStart(Context c) { return Exalt.prefs(c).getBoolean(CHECK_AT_START, true); }
+
+    static void setChecksAtStart(Context c, boolean on) { Exalt.prefs(c).edit().putBoolean(CHECK_AT_START, on).apply(); }
 
     static String currentVersion(Context c) {
         try { return c.getPackageManager().getPackageInfo(c.getPackageName(), 0).versionName; } catch (Exception e) { return "0"; }
@@ -140,6 +146,17 @@ final class ExaltUpdater {
             hash = h;
         }
         return hash;
+    }
+
+    /** The release notes as a changelog to read: without the download's hash and Markdown's marks. */
+    static String readableNotes(String notes) {
+        StringBuilder out = new StringBuilder();
+        for (String line : (notes == null ? "" : notes).split("\\r?\\n")) {
+            if (SHA256.matcher(line).find()) continue;
+            out.append(line.replaceFirst("^#+\\s*", "").replaceFirst("^(\\s*)[-*] ", "$1• ")
+                    .replaceAll("\\[([^\\]]*)]\\([^)]*\\)", "$1").replace("*", "")).append('\n');
+        }
+        return out.toString().trim();
     }
 
     /** Why a downloaded APK (package pkg, version code code; pkg null when it could not be read) can't update this app, or null. */

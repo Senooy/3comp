@@ -86,6 +86,18 @@ pub struct Config {
     /// the console owner's name, up to ten characters, which titles show
     /// and local wireless tells others.
     pub username: String,
+    /// the console owner's birthday, month and day.
+    pub birthday: (u8, u8),
+    /// the Miis the player imported, which the console has besides its own.
+    pub miis: services::mii_selector::ImportedMiis,
+    /// the Mii models and textures dumped from the player's console
+    /// (CFL_Res.dat), when it isn't in the data directory.
+    pub mii_resource: Option<std::path::PathBuf>,
+    /// the country the console is set to, by its id, see cfg::country. none
+    /// follows the region.
+    pub country: Option<u8>,
+    /// the sound output the console is set to, cfg::SOUND_STEREO and so on.
+    pub sound_output: u8,
     /// the number that tells this console apart from others over local
     /// wireless, the configuration's block 0x00090000.
     pub console_id: u64,
@@ -126,7 +138,12 @@ impl Default for Config {
             device: None,
             clock: None,
             interpolate: false,
-            username: "Zakuro".into(),
+            username: "3comp".into(),
+            miis: Default::default(),
+            mii_resource: None,
+            birthday: (1, 1),
+            country: None,
+            sound_output: services::cfg::SOUND_STEREO,
             console_id: 0x5A4B_0000_0000_0001,
             dlp_child: None,
             wireless_reboot: None,

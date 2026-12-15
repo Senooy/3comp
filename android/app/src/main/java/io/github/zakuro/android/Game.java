@@ -13,6 +13,8 @@ import android.content.DialogInterface;
 public final class Game extends NativeActivity {
     // Register bridge exports with ART as well as NativeActivity's native loader.
     static { System.loadLibrary("zakuro_android"); }
+    /** The picker's launch Intent asks the game to make the update check of this start of the app. */
+    static final String EXTRA_CHECK_UPDATE = "emblem_check_update";
     // Shared with bridge.rs.
     static final int PAUSE=0, SAVE=1, LOAD=2, RESTART=3, RECALIBRATE=4, SWAP=5, RESUME=6, EXIT=7, RECALL=8, LOAD_ANYWAY=9, LAYOUT=10, FAST_FORWARD=11;
     /** LAYOUT's layouts, in bridge.rs's LAYOUTS order (the GameSettings "layout" values). */
@@ -545,12 +547,22 @@ public final class Game extends NativeActivity {
         phone = exalt && id != null && !GameSettings.hasSecondDisplay(this);
         if (!phone) return;
         settings = GameSettings.load(this, id);
+        addToLaunch("phone_layouts", new org.json.JSONArray().put(phoneLayout(false)).put(phoneLayout(true)));
+    }
+    /** The console's own settings join the game's. Before super.onCreate, as phoneStart. */
+    private void consoleStart() {
+        try { addToLaunch("console", ConsoleSettings.json(this)); }
+        catch (org.json.JSONException e) { throw new IllegalStateException("The console's settings do not fit JSON", e); }
+    }
+    /** Adds an entry to the launch settings the native side reads. */
+    private void addToLaunch(String key, Object value) {
         String json = getIntent().getStringExtra("advanced");
         try {
             org.json.JSONObject advanced = new org.json.JSONObject(json == null ? "{}" : json);
-            advanced.put("phone_layouts", new org.json.JSONArray().put(phoneLayout(false)).put(phoneLayout(true)));
-            getIntent().putExtra("advanced", advanced.toString());
-        } catch (org.json.JSONException e) { throw new IllegalStateException("The launch settings of " + id + " are not JSON", e); }
+            getIntent().putExtra("advanced", advanced.put(key, value).toString());
+        } catch (org.json.JSONException e) {
+            throw new IllegalStateException("The launch settings of " + getIntent().getStringExtra("game_id") + " are not JSON", e);
+        }
     }
     private boolean upright() { return getResources().getConfiguration().orientation == android.content.res.Configuration.ORIENTATION_PORTRAIT; }
     /** Upright layouts have no game setting of their own: one for every game, Stacked until one is chosen. */
@@ -995,6 +1007,7 @@ public final class Game extends NativeActivity {
         if (exalt) EmblemGames.loadOthers(this);
         if (exalt) startFlightLog();
         phoneStart();
+        consoleStart();
         if (getIntent().getStringExtra("game_id") != null) try { states().settleQuick(); }
         catch (java.io.IOException e) { android.util.Log.w("Zakuro", "Could not put back a quick save set aside", e); }
         super.onCreate(state);
@@ -1005,8 +1018,27 @@ public final class Game extends NativeActivity {
         displays = (android.hardware.display.DisplayManager)getSystemService(DISPLAY_SERVICE);
         displays.registerDisplayListener(displayListener,hud); updateSecondDisplay();
         if (exalt) LogExporter.checkPreviousRun(this); // saves the log after a crash, ANR or kill last time
+        if (state == null && getIntent().getBooleanExtra(EXTRA_CHECK_UPDATE, false)) {
+            getIntent().removeExtra(EXTRA_CHECK_UPDATE); // a restart copies this Intent, and is not a start of the app
+            checkUpdateAtStart();
+        }
         if (state != null && state.getString("runtimeError") != null)
             showRuntimeError(state.getString("runtimeError"));
+    }
+    /** The update check at the app's start, when that start went straight into this game; the game waits while asked. */
+    private void checkUpdateAtStart() {
+        UpdatePrompt.checkAtStart(this, new UpdatePrompt.Window() {
+            @Override public void say(String message) { UpdatePrompt.toast(Game.this, message); }
+            @Override public AlertDialog.Builder question() { return new AlertDialog.Builder(Game.this, palette.dialogTheme()); }
+            @Override public void show(AlertDialog dialog) {
+                nativeCommand(PAUSE);
+                dialog.setOnDismissListener(d -> nativeCommand(RESUME));
+                dialog.show(); palette.dialog(dialog, false);
+            }
+            @Override public boolean ready() { return errorDialog == null && !menuOpen && (sidebar == null || !sidebar.isOpen()); }
+            // an install inside LAUNCH_SETTLE_MS ends the game: that must not count as a start that failed
+            @Override public void installing() { EmblemGames.setLaunchAttempt(Game.this, getIntent().getStringExtra("game_id"), false); }
+        });
     }
     /** JNI signature: (Ljava/lang/String;)V. Finish only after acknowledgment. */
     public void showRuntimeError(String message) {

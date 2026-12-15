@@ -63,7 +63,7 @@ public final class SavesProvider extends DocumentsProvider {
                 try (DirectoryStream<Path> games = Files.newDirectoryStream(saves)) {
                     for (Path game : games) {
                         String title = game.getFileName().toString();
-                        if (title.matches("[0-9A-F]{16}") && Files.isDirectory(game.resolve("user"), LinkOption.NOFOLLOW_LINKS)) add(result, title);
+                        if (GameKey.valid(title) && Files.isDirectory(game.resolve("user"), LinkOption.NOFOLLOW_LINKS)) add(result, title);
                     }
                 }
             } else {
@@ -124,9 +124,10 @@ public final class SavesProvider extends DocumentsProvider {
     }
 
     private String gameName(String title) {
-        // the library's name, else the ROM's own (as DebugSettings), else just the title ID
+        // the library's name, else the ROM's own (as DebugSettings), else 3comp's (a removed game keeps its saves), else just the title ID
         String name = GameSettings.preferences(getContext()).getString(title + ".name", "").trim();
         if (name.isEmpty()) try { name = GameMetadata.name(GameImport.active(getContext(), title), title); } catch (Exception e) { name = ""; }
+        if (name == null || name.isEmpty()) { EmblemGames.Entry entry = EmblemGames.entry(title); if (entry != null) name = entry.name; }
         return name == null || name.isEmpty() ? title : name + " (" + title + ")";
     }
 

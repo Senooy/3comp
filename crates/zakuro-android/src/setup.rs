@@ -13,7 +13,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use jni::objects::{JClass, JString};
 use jni::sys::{jboolean, jint, jintArray, jstring};
@@ -24,6 +24,9 @@ use jni::JNIEnv;
 static STAGE: AtomicU32 = AtomicU32::new(0);
 static DONE: AtomicU32 = AtomicU32::new(0);
 static TOTAL: AtomicU32 = AtomicU32::new(0);
+/// how much of the C to compile is compiled, by size, in thousandths: the biggest files come first, so their count
+/// says little about the time left
+static COMPILED: AtomicU32 = AtomicU32::new(0);
 static CANCEL: AtomicBool = AtomicBool::new(false);
 
 use crate::code_cache;
@@ -41,14 +44,14 @@ fn stage(stage: u32, done: u32, total: u32) {
     STAGE.store(stage, Ordering::Release);
 }
 
-fn string(env: &mut JNIEnv, s: &JString) -> String {
+pub(crate) fn string(env: &mut JNIEnv, s: &JString) -> String {
     if s.is_null() {
         return String::new();
     }
     env.get_string(s).map(Into::into).unwrap_or_default()
 }
 
-fn answer(env: &mut JNIEnv, text: Option<String>) -> jstring {
+pub(crate) fn answer(env: &mut JNIEnv, text: Option<String>) -> jstring {
     match text {
         Some(text) => env.new_string(text).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut()),
         None => std::ptr::null_mut(),
@@ -56,7 +59,7 @@ fn answer(env: &mut JNIEnv, text: Option<String>) -> jstring {
 }
 
 /// An open file handed over by Java (ParcelFileDescriptor.detachFd), or None for -1. It is closed here.
-fn handed_over(fd: jint, name: &str) -> Option<Result<zakuro_fs::RomImage, zakuro_fs::FsError>> {
+pub(crate) fn handed_over(fd: jint, name: &str) -> Option<Result<zakuro_fs::RomImage, zakuro_fs::FsError>> {
     use std::os::fd::FromRawFd;
     // SAFETY: the caller detached the descriptor, so nothing else owns or closes it.
     (fd >= 0).then(|| zakuro_fs::RomImage::from_file(unsafe { std::fs::File::from_raw_fd(fd) }, PathBuf::from(name)))
@@ -164,11 +167,11 @@ pub extern "system" fn Java_io_github_zakuro_android_ExaltSetup_nativeVersions<'
     }
 }
 
-/// [stage, done, total]
+/// [stage, done, total, COMPILED]
 #[no_mangle]
 pub extern "system" fn Java_io_github_zakuro_android_ExaltSetup_nativeProgress<'a>(env: JNIEnv<'a>, _: JClass<'a>) -> jintArray {
-    let values = [STAGE.load(Ordering::Acquire) as i32, DONE.load(Ordering::Relaxed) as i32, TOTAL.load(Ordering::Relaxed) as i32];
-    match env.new_int_array(3) {
+    let values = [STAGE.load(Ordering::Acquire) as i32, DONE.load(Ordering::Relaxed) as i32, TOTAL.load(Ordering::Relaxed) as i32, COMPILED.load(Ordering::Relaxed) as i32];
+    match env.new_int_array(4) {
         Ok(array) => {
             let _ = env.set_int_array_region(&array, 0, &values);
             array.into_raw()
@@ -380,6 +383,10 @@ fn compile(
     let kept = code_cache::ObjectCache::open(cache)?;
     let plan = kept.plan(&c.dir, &c.sources, &toolchain(programs)?)?;
     log::info!("EmblemDS setup: {} of {} files reused from the last build, {} to compile", c.sources.len() - plan.compile.len(), c.sources.len(), plan.compile.len());
+    let size = |source: &str| std::fs::metadata(c.dir.join(source)).map_or(0, |file| file.len());
+    let to_compile = plan.compile.iter().map(|source| size(source)).sum::<u64>().max(1);
+    let compiled_bytes = AtomicU64::new(0);
+    COMPILED.store(0, Ordering::Relaxed);
     stage(4, 0, plan.compile.len() as u32);
     let keys: HashMap<&str, &str> =
         c.sources.iter().zip(&plan.keys).filter_map(|(source, key)| Some((source.as_str(), key.as_deref()?))).collect();
@@ -389,6 +396,10 @@ fn compile(
             if let Err(e) = kept.keep_object(&c.dir, source, key) {
                 log::warn!("EmblemDS setup: {e}");
             }
+        }
+        if let Some(source) = compiled {
+            let bytes = compiled_bytes.fetch_add(size(source), Ordering::Relaxed) + size(source);
+            COMPILED.fetch_max((bytes * 1000 / to_compile) as u32, Ordering::Relaxed);
         }
         stage(4, done as u32, total as u32);
         !CANCEL.load(Ordering::Acquire)

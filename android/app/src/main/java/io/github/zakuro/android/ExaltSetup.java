@@ -35,6 +35,7 @@ final class ExaltSetup {
     private static native int[] nativeVersions(String rom, String update);
     private static native String nativeBuild(String rom, String work, String kit, String programs, String layers, String data, String cache, String update, boolean feet, boolean naga);
     private static native String nativeCodeIdentity(String id, String update);
+    /** [stage, files done, of how many, thousandths of the C compiled by size] */
     private static native int[] nativeProgress();
     static native void nativeSetCancelled(boolean cancelled);
 
@@ -73,8 +74,13 @@ final class ExaltSetup {
         boolean shaders = true;
         /** Azahar's folder (a picked tree), searched for this game's save once it is installed (SaveTransfer.importAzahar); null: none. */
         Uri azahar;
-        /** The title ID of the game being set up again (the file must be that game), or null to take whichever it is. */
+        /** The key of the game being set up again (the file must be that game), or null to take whichever it is. */
         String expected;
+        /** The ROM hack to set the file up as, chosen for a first setup (its key, EmblemGames.hacksOf), or null. */
+        String hack;
+
+        /** The ROM hack this sets up, first or again, or null for a game as it is. */
+        String hackKey() { return hack != null ? hack : expected != null && GameKey.hack(expected) ? expected : null; }
     }
 
     /** What a setup takes, in bytes: what the game keeps once it is set up, and what must be free on each storage for it. */
@@ -129,12 +135,15 @@ final class ExaltSetup {
     }
 
     /** An open descriptor of the file, for the native side to own. */
-    private static int descriptor(Context c, Uri uri, String what) throws IOException {
+    private static int descriptor(Context c, Uri uri, String what) throws IOException { return open(c, uri, what).detachFd(); }
+
+    /** The file opened, when it is on this device whole. */
+    static android.os.ParcelFileDescriptor open(Context c, Uri uri, String what) throws IOException {
         try {
             android.os.ParcelFileDescriptor file = c.getContentResolver().openFileDescriptor(uri, "r");
             if (file == null) throw new IOException("The " + what + " file can't be opened.");
             if (file.getStatSize() < 0) { file.close(); throw new IOException("The " + what + " file can't be read where it is. Copy it to this device first."); }
-            return file.detachFd();
+            return file;
         } catch (SecurityException | java.io.FileNotFoundException e) {
             throw new IOException("The " + what + " file can't be opened. Choose it again.", e);
         }
@@ -142,6 +151,8 @@ final class ExaltSetup {
 
     interface Ui {
         void say(String text);
+        /** The same, with how much of the step text names is done, 0 to 1. */
+        default void say(String text, double fraction) { say(text); }
         /** The player pressed Stop for this job (checked between steps that can be stopped). */
         default boolean cancelled() { return false; }
         /** The installed version is active, even if a later step fails. */
@@ -223,7 +234,8 @@ final class ExaltSetup {
                 long now = System.currentTimeMillis();
                 if (now - shown > 250) {
                     shown = now;
-                    ui.say(String.format(Locale.ROOT, "Copying the %s… %d%s", what, total > 0 ? done * 100 / total : done >> 20, total > 0 ? "%" : " MB"));
+                    String text = String.format(Locale.ROOT, "Copying the %s… %d%s", what, total > 0 ? done * 100 / total : done >> 20, total > 0 ? "%" : " MB");
+                    if (total > 0) ui.say(text, (double) done / total); else ui.say(text);
                 }
             }
         } catch (IOException e) {
@@ -257,12 +269,15 @@ final class ExaltSetup {
         return kit;
     }
 
+    /** nativeProgress's stage while the game's code is compiled. */
+    private static final int COMPILING = 4;
+
     private static String stage(int[] p) {
         switch (p[0]) {
             case 1: return p[2] > 0 ? String.format(Locale.ROOT, "Building the feet… %d of %d models", p[1], p[2]) : "Building the feet…";
             case 2: return "Building Naga's Tear…";
             case 3: return "Writing the game's code as C… (about a minute)";
-            case 4: return String.format(Locale.ROOT, "Compiling the game's code for this device… %d of %d files", p[1], p[2]);
+            case COMPILING: return String.format(Locale.ROOT, "Compiling the game's code for this device… %d of %d files", p[1], p[2]);
             case 5: return "Linking the game's code…";
             default: return null;
         }
@@ -275,6 +290,7 @@ final class ExaltSetup {
      * folder of the layers.
      */
     private static File build(Context c, String id, File game, File setup, File update, boolean feet, boolean naga, Ui ui) throws Exception {
+        Exalt.requireHack(c, id);
         File kit = kit(c, ui);
         if (ui.cancelled()) throw new IOException("Stopped.");
         File work = new File(setup, "work"), layers = new File(setup, "layers"), data = new File(setup, "data");
@@ -292,9 +308,12 @@ final class ExaltSetup {
         builder.start();
         while (builder.isAlive()) {
             builder.join(500);
-            String text = stage(nativeProgress());
+            int[] progress = nativeProgress();
+            String text = stage(progress);
             long minutes = (System.currentTimeMillis() - started) / 60000;
-            if (text != null) ui.say(text + (minutes > 0 ? "\n" + minutes + " min so far" : ""));
+            if (text == null) continue;
+            text += minutes > 0 ? "\n" + minutes + " min so far" : "";
+            if (progress[0] == COMPILING) ui.say(text, progress[3] / 1000.0); else ui.say(text);
         }
         if (error[0] != null) throw new IOException(error[0]);
         if (ui.cancelled()) throw new IOException("Stopped.");
@@ -331,7 +350,7 @@ final class ExaltSetup {
      */
     static String codeIdentity(Context c, String id) throws IOException {
         File update = installedUpdate(c, id);
-        String identity = nativeCodeIdentity(id, update == null ? "" : update.getAbsolutePath());
+        String identity = nativeCodeIdentity(GameKey.programId(id), update == null ? "" : update.getAbsolutePath());
         if (identity == null || !identity.matches("[0-9a-f]{64}"))
             throw new IOException("Can't tell whether the game's code matches this version of 3comp: " + identity);
         return identity;
@@ -383,13 +402,15 @@ final class ExaltSetup {
     private static File updateFile(File version) { return new File(version, "data/" + INSTALLED_UPDATE); }
 
     /** The title ID of the update of game id: the update's high half, the game's low half (setup_game.rs check_update). */
-    static String updateId(String id) { return "0004000E" + id.substring(8); }
+    static String updateId(String id) { return "0004000E" + GameKey.programId(id).substring(8); }
 
     /**
      * Puts game id's update from source into staged, decrypted (UpdateDecrypt) unless it is already, after checking it
      * is that game's own update for rom (setup_game.rs check_update).
      */
     private static void stageUpdate(Context c, String id, File rom, File source, File staged, Ui ui) throws Exception {
+        // a ROM hack's code patches are made for the game as it was released
+        if (GameKey.hack(id)) throw new IOException("A ROM hack is set up without a game update: it is made from the game as it was released.");
         Files.deleteIfExists(staged.toPath());
         ui.say("Checking the update…");
         // one that is decrypted already is taken as it is
@@ -554,6 +575,7 @@ final class ExaltSetup {
             ui.say("Checking the game…");
             EmblemGames.Entry game = identify(c, Uri.fromFile(romFile), dlcFile == null ? null : Uri.fromFile(dlcFile));
             EmblemGames.checkSetup(game, r.expected);
+            game = EmblemGames.setUpAs(game, r.hackKey());
             EmblemGames.register(c, game);
             id = game.id;
             boolean awakening = game.awakeningMods, first = !EmblemGames.installed(c).contains(id);
@@ -633,6 +655,7 @@ final class ExaltSetup {
             for (Extra e : later) addPictures(c, id, e, ui, result);
             if (r.azahar != null) importSaves(c, id, r.azahar, ui, result);
             readArt(c, id, ui, result);
+            MiiAssets.fromInstalled(c); // before its first start, which Play here goes straight to
             return result;
         } finally {
             job.end();

@@ -100,6 +100,40 @@ pub const FAST_FORWARD_LEVELS: std::ops::RangeInclusive<i32> = 2..=3;
 /// The on-screen fast-forward button, as a key of `VirtualInput` (TouchControls.FAST_FORWARD_KEY): above every
 /// Android keycode, so no controller sends it.
 pub const TOUCH_FAST_FORWARD_KEY: i32 = 1024;
+/// The 3DS's last language, Traditional Chinese.
+const MAX_LANGUAGE: u8 = 11;
+
+/// The console's own settings, the same for every game (ConsoleSettings.java puts them in the `advanced` JSON).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Console {
+    pub username: String,
+    pub birth_month: u8,
+    pub birth_day: u8,
+    /// The 3DS's country id; 0 follows the game's region.
+    pub country: u8,
+    pub language: u8,
+    pub sound_output: u8,
+    /// The folder with the Miis the player imported and, when they have it, their 3DS's CFL_Res.dat (Miis.java).
+    pub miis: std::path::PathBuf,
+    /// The file name of the imported Mii they play as; empty for the console's own.
+    pub mii: String,
+}
+impl Default for Console {
+    fn default() -> Self {
+        let config = zakuro_core::Config::default();
+        Self {
+            username: config.username,
+            birth_month: config.birthday.0,
+            birth_day: config.birthday.1,
+            country: 0,
+            language: config.language,
+            sound_output: config.sound_output,
+            miis: Default::default(),
+            mii: String::new(),
+        }
+    }
+}
 
 /// Stable Intent `advanced` JSON contract, shared with the Java settings editor.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -149,7 +183,9 @@ pub struct Advanced {
     pub show_fps: bool,
     /// -1 retains the loader's automatic title region.
     pub region: i32,
+    /// -1 is the console's language.
     pub language: i32,
+    pub console: Console,
     pub new_3ds: bool,
     /// ExaltDS, Fire Emblem Awakening: every SpotPass bonus in the Bonus Box (exalt-mods'
     /// bonus_box.c asks for it through `zakuro_bonus_box`).
@@ -268,7 +304,8 @@ impl Default for Advanced {
             mute: false,
             show_fps: false,
             region: -1,
-            language: 1,
+            language: -1,
+            console: Console::default(),
             new_3ds: false,
             bonus_box: true,
             skip_cutscenes: false,
@@ -370,7 +407,11 @@ impl Advanced {
         self.volume = bounded(self.volume, 0.0, 1.0, 1.0);
         self.slider_3d = bounded(self.slider_3d, 0.0, 1.0, 0.0);
         self.region = self.region.clamp(-1, 6);
-        self.language = self.language.clamp(0, 11);
+        self.language = self.language.clamp(-1, MAX_LANGUAGE.into());
+        self.console.language = self.console.language.min(MAX_LANGUAGE);
+        self.console.birth_month = self.console.birth_month.clamp(1, 12);
+        self.console.birth_day = self.console.birth_day.clamp(1, 31);
+        self.console.sound_output = self.console.sound_output.min(zakuro_core::services::cfg::SOUND_SURROUND);
         self.speed_limit = self.speed_limit.clamp(0, 400);
         self.fast_forward_max = self.fast_forward_max.clamp(*FAST_FORWARD_LEVELS.start(), *FAST_FORWARD_LEVELS.end());
         self.frame_cap = self.frame_cap.clamp(0, 240);
@@ -379,6 +420,10 @@ impl Advanced {
             .retain(|s| !s.is_empty() && s.len() <= 128);
         self.controller_bindings
             .retain(|code, _| (0..=1024).contains(code));
+    }
+    /// The language the game is told: its own setting, else the console's.
+    pub fn game_language(&self) -> u8 {
+        u8::try_from(self.language).unwrap_or(self.console.language)
     }
     pub fn binding(&self, code: i32) -> Option<Binding> {
         if let Some(binding) = self.controller_bindings.get(&code) {
@@ -577,6 +622,20 @@ mod tests {
             assert_eq!(settings.presentation_interval(), Advanced::default().presentation_interval());
             assert_eq!(Advanced::parse(&serde_json::to_string(&settings).unwrap()).unwrap(), settings);
         }
+    }
+    #[test]
+    fn a_games_language_is_the_consoles_until_it_has_its_own() {
+        let settings = Advanced::parse(r#"{"console":{"username":"May","birth_month":13,"birth_day":0,"language":3}}"#).unwrap();
+        assert_eq!((settings.console.username.as_str(), settings.console.birth_month, settings.console.birth_day), ("May", 12, 1));
+        assert_eq!(settings.game_language(), 3);
+        assert_eq!(Advanced::parse(r#"{"language":5,"console":{"language":3}}"#).unwrap().game_language(), 5);
+        assert_eq!(Advanced::parse("{}").unwrap().console.username, "3comp");
+    }
+    #[test]
+    fn the_imported_miis_are_the_consoles() {
+        let console = Advanced::parse(r#"{"console":{"miis":"/data/files/miis","mii":"1f.ffsd"}}"#).unwrap().console;
+        assert_eq!((console.miis.as_path(), console.mii.as_str()), (std::path::Path::new("/data/files/miis"), "1f.ffsd"));
+        assert_eq!(Advanced::parse("{}").unwrap().console.mii, "");
     }
     #[test]
     fn typed_settings_clamp_and_round_trip() {

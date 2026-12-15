@@ -84,7 +84,7 @@ final class SetupWizard {
         for (ExaltSetup.Extra e : request.extras) { zips[uris.size()] = e.zip; uris.add(e.uri); }
         b.putParcelableArrayList("extras", uris); b.putBooleanArray("zips", zips);
         b.putBoolean("naga", request.naga); b.putBoolean("toCard", request.toCard); b.putBoolean("shaders", request.shaders);
-        b.putString("expected", request.expected);
+        b.putString("expected", request.expected); b.putString("hack", request.hack);
         if (game != null) b.putStringArray("game", new String[]{game.id, game.code, game.name});
         b.putString("gameProblem", gameProblem); b.putString("dlcProblem", dlcProblem);
         b.putString("finished", finished); b.putString("finishedText", finishedText); b.putString("failure", failure);
@@ -102,6 +102,7 @@ final class SetupWizard {
         ArrayList<Uri> uris = b.getParcelableArrayList("extras");
         boolean[] zips = b.getBooleanArray("zips");
         for (int i = 0; i < uris.size(); i++) w.request.extras.add(new ExaltSetup.Extra(uris.get(i), zips[i]));
+        w.request.hack = b.getString("hack");
         w.request.naga = b.getBoolean("naga"); w.request.toCard = b.getBoolean("toCard"); w.request.shaders = b.getBoolean("shaders", true);
         String[] g = b.getStringArray("game");
         if (g != null) w.game = EmblemGames.identified(g[0], g[1], g[2]);
@@ -321,7 +322,7 @@ final class SetupWizard {
         switch (step) {
             case GAME: blocked = fillGame(); break;
             case UPDATES: fillUpdates(); break;
-            case EXTRAS: fillExtras(); break;
+            case EXTRAS: blocked = fillExtras(); break;
             case STORAGE: blocked = fillStorage(); break;
             case SUMMARY: fillSummary(); break;
         }
@@ -402,6 +403,7 @@ final class SetupWizard {
         }
         if (game == null) { say("Reading the file…"); return "reading"; }
         say(game.name + "  ·  " + game.region() + (game.code.isEmpty() ? "" : "  ·  " + game.code));
+        fillHacks();
         Compat.Rating rating = Compat.rating(host, game.id);
         if (rating == Compat.Rating.GREEN) notice("Tested: this game can be played from start to finish.", rating.color);
         else if (rating == Compat.Rating.YELLOW) notice("Tested: this game gets in-game, but it has problems.", rating.color);
@@ -420,11 +422,36 @@ final class SetupWizard {
         return null;
     }
 
+    /** A file that ROM hacks are made from is set up as the game itself or as one of them, each a cart of its own. */
+    private void fillHacks() {
+        EmblemGames.Entry base = EmblemGames.base(game);
+        if (base != null) say("A ROM hack of " + base.name + ", set up from the same game file as a cart of its own: its saves, settings "
+                + "and mods are not " + base.name + "'s. You add the hack's own files in the Extras step.");
+        if (request.expected != null) return;
+        if (base != null) action("Set up " + base.name + " itself instead", v -> setUpAs(base, null));
+        else for (EmblemGames.Entry hack : EmblemGames.hacksOf(game))
+            action("Set up the ROM hack " + hack.name + " instead", v -> setUpAs(hack, hack.id));
+    }
+
+    /** Another cart of the same game file: what was chosen for the first one doesn't come along. */
+    private void setUpAs(EmblemGames.Entry cart, String hack) {
+        request.hack = hack; game = cart;
+        request.update = null;
+        reached = Step.GAME;
+        show();
+    }
+
     private boolean installed() { return game != null && EmblemGames.installed(host).contains(game.id); }
 
     private String updateName() { return request.update == null ? null : ExaltSetup.displayName(host, request.update); }
 
     private void fillUpdates() {
+        if (EmblemGames.base(game) == null) fillUpdate();
+        else { heading("Game update"); say("None: a ROM hack is made from the game as it was released, so it is set up without an update."); }
+        fillDlc();
+    }
+
+    private void fillUpdate() {
         boolean kept = installed() && host.hasInstalledUpdate(game.id);
         heading("Game update");
         if (request.update != null) say("Chosen: " + updateName());
@@ -433,7 +460,9 @@ final class SetupWizard {
         if (request.update != null) action(kept ? "Keep the installed update" : "Set up without an update", v -> { request.update = null; show(); });
         String tradeOff = ExaltHome.updateTradeOff(game);
         if (!tradeOff.isEmpty()) notice(tradeOff, WARN);
+    }
 
+    private void fillDlc() {
         heading("DLC");
         say("DLC is optional, and not every game has any. If you have this game's DLC as a decrypted .cia, add it here.");
         if (dlcProblem != null) notice(dlcProblem, look.danger());
@@ -442,7 +471,11 @@ final class SetupWizard {
         if (request.dlc != null) action("Set up without DLC", v -> { request.dlc = null; show(); });
     }
 
-    private void fillExtras() {
+    /** Returns why Continue has to wait, or null. */
+    private String fillExtras() {
+        boolean hackNeeded = EmblemGames.base(game) != null && !installed() && request.extras.isEmpty();
+        if (EmblemGames.base(game) != null) say(installed() ? "The hack's files this game was set up with are kept. Add them again only to replace them."
+                : "Add " + game.name + "'s own files, as its makers released them: the archive (ZIP or 7z) or its unpacked folder.");
         say("Optional: HD texture packs and mods, as ZIP or 7z files or as folders. 3comp tells which is which.");
         notice("Mods added here are built into the game's code: taking one out later means rebuilding the code. HD textures can "
                 + "be switched off and on at any time.", WARN);
@@ -457,6 +490,7 @@ final class SetupWizard {
             say("You receive Naga's Tear the next time you enter the world map: Robin and Chrom find it, and Recall Fate appears in "
                     + "the map menu during battles. It can be switched off or on later in the game's menu.");
         }
+        return hackNeeded ? "no hack files" : null;
     }
 
     /** Where the game goes, and whether it fits. Returns why Continue has to wait, or null. */
@@ -532,7 +566,9 @@ final class SetupWizard {
         status = text(host.workStatus(), 16, Glass.MEDIUM, look.ink);
         status.setPadding(0, dp(14), 0, dp(14));
         content.addView(status);
-        say("Keep 3comp open and the device charging. The screen stays on.");
+        say("Keep 3comp open and the device charging. The screen stays on, and goes black after " + BuildScreen.IDLE_MS / 1000
+                + " seconds to spare it: touch it or press any button to come back.");
+        BuildScreen.icon(host, look, foot(BuildScreen.LABEL, false, v -> host.blackScreen()));
         Button stop = foot("Stop", false, v -> { host.stopWork(); status.setText("Stopping…"); });
         focus(null, stop);
     }
@@ -588,14 +624,14 @@ final class SetupWizard {
     /** Reads which game the files are, on a worker thread; the answer comes on the main thread. */
     private void identify(Uri rom, Uri dlc, Identified then) {
         Context app = host.getApplicationContext();
-        String expected = request.expected;
+        String expected = request.expected, hack = request.hackKey();
         new Thread(() -> {
             EmblemGames.Entry found = null;
             String problem = null;
             try {
                 EmblemGames.Entry read = ExaltSetup.identify(app, rom, dlc);
                 EmblemGames.checkSetup(read, expected);
-                found = read;
+                found = EmblemGames.setUpAs(read, hack);
             } catch (IOException e) { problem = e.getMessage(); }
             EmblemGames.Entry is = found;
             String why = problem;
@@ -605,6 +641,7 @@ final class SetupWizard {
 
     private void identifyGame(Uri rom) {
         request.rom = rom;
+        request.hack = null; // chosen for the file before
         EmblemGames.Entry before = game;
         game = null; gameProblem = null;
         int mine = ++reading;
@@ -635,6 +672,9 @@ final class SetupWizard {
     void returned() { show(); }
 
     // ---- the setup's progress ----
+
+    /** The game being set up. */
+    String gameName() { return game != null ? game.name : "Setting up the game"; }
 
     /** What the running setup says. */
     void working(String text) {

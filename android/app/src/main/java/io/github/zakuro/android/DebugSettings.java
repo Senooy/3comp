@@ -24,7 +24,8 @@ public final class DebugSettings extends BroadcastReceiver {
         try {
             if (intent.getBooleanExtra("list", false)) { setResult(0, list(context), null); return; }
             String id = intent.getStringExtra("game");
-            if (id == null || !id.matches("[0-9A-Fa-f]{16}") || !ids(context).contains(id = id.toUpperCase(Locale.ROOT))) {
+            if (id != null && id.matches("[0-9A-Fa-f]{16}")) id = id.toUpperCase(Locale.ROOT);
+            if (id == null || !ids(context).contains(id)) {
                 setResult(2, "Unknown game " + id, null); return;
             }
             String transfer = intent.getStringExtra("transfer");
@@ -115,7 +116,7 @@ public final class DebugSettings extends BroadcastReceiver {
         try (SaveArchive.Guard ignored = SaveArchive.lock(context.getFilesDir(), id)) {
             File outside = new File(context.getExternalFilesDir(null), "transfer/" + id);
             File user = new File(context.getFilesDir(), "savedata/" + id + "/user");
-            File states = new File(GameImport.active(context, id), "data/states/" + id);
+            File states = new File(GameImport.active(context, id), "data/states/" + GameKey.programId(id));
             if (direction.equals("out")) {
                 // a folder with nothing to export loses its old export, which would pass for the current one
                 File outUser = new File(outside, "user"), outStates = new File(outside, "states");
@@ -216,7 +217,7 @@ public final class DebugSettings extends BroadcastReceiver {
     }
     private static Set<String> ids(Context context) {
         File[] files = new File(context.getFilesDir(), "imports").listFiles(); Set<String> found = new TreeSet<>();
-        if (files != null) for (File file : files) if (file.getName().matches("[0-9A-F]{16}\\.active(\\.bak)?")) found.add(file.getName().substring(0, 16));
+        if (files != null) for (File file : files) { String key = GameKey.ofPointer(file.getName()); if (key != null) found.add(key); }
         return found;
     }
     private static String list(Context context) throws org.json.JSONException {

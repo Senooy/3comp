@@ -282,6 +282,18 @@ impl RomFs {
         self.base + self.header.file_data_offset as u64 + file.data_offset
     }
 
+    /// the files of this name in any folder, whatever its case.
+    pub fn files_named(&self, name: &str) -> Vec<FileEntry> {
+        let mut found = Vec::new();
+        let mut stack = vec![0u32];
+        while let Some(off) = stack.pop() {
+            let Ok(dir) = self.dir_at(off) else { continue };
+            found.extend(self.files(&dir).into_iter().map(|(_, file)| file).filter(|file| file.name.eq_ignore_ascii_case(name)));
+            stack.extend(self.subdirs(&dir).into_iter().map(|(o, _)| o));
+        }
+        found
+    }
+
     /// number of entries, for logging and sanity checks.
     pub fn count_entries(&self) -> (usize, usize) {
         let mut dirs = 0usize;

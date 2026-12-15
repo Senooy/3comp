@@ -120,8 +120,10 @@ final class FrontendExport {
         // Validate every installed game before creating anything in the destination.
         File[] pointers=new File(context.getFilesDir(),"imports").listFiles();
         Map<String,String> titles=new TreeMap<>();
-        if(pointers!=null) for(File pointer:pointers) if(pointer.getName().matches("[0-9A-F]{16}\\.active(\\.bak)?")) {
-            String id=pointer.getName().substring(0,16);
+        if(pointers!=null) for(File pointer:pointers) {
+            String id=GameKey.ofPointer(pointer.getName());
+            // a frontend's reference names a game by its title ID alone, which a ROM hack shares with its base game
+            if(id==null||GameKey.hack(id)) continue;
             File version=GameImport.active(context,id);
             String name=GameSettings.load(context,id).name;
             titles.put(id,name.isEmpty()?GameMetadata.name(version,id):name);

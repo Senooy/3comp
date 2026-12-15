@@ -192,4 +192,46 @@ mod tests {
         assert!(extract(&mods, &folder, 1000, 1000).unwrap_err().contains("unpacks to more than"));
         std::fs::remove_dir_all(&folder).unwrap();
     }
+
+    /// Fire Emblem Fates' V.O.W. Edition v23.5, a 1.4 GB solid archive: every
+    /// file comes out, the Japanese names among them. ignored, it needs the
+    /// archive and writes 1.6 GB beside the build:
+    /// VOW_7Z=<VOW.v.23.5.7z> cargo test -p zakuro-android --lib vow -- --ignored
+    #[test]
+    #[ignore]
+    fn the_vow_edition_hack_unpacks_whole() {
+        let hack = PathBuf::from(std::env::var_os("VOW_7Z").expect("VOW_7Z, the path of VOW.v.23.5.7z"));
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/zakuro-7z-vow-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        extract(&hack, &folder, 6 << 30, 200_000).unwrap();
+        fn count(dir: &Path) -> (usize, u64) {
+            std::fs::read_dir(dir).unwrap().map(|entry| entry.unwrap()).fold((0, 0), |(files, bytes), entry| {
+                let (f, b) = if entry.path().is_dir() { count(&entry.path()) } else { (1, entry.metadata().unwrap().len()) };
+                (files + f, bytes + b)
+            })
+        }
+        assert_eq!(count(&folder), (5202, 1_619_980_800));
+        assert!(folder.join("code.ips").is_file() && folder.join("exheader.bin").is_file());
+        assert!(folder.join("romfs/face/face/DLCエポニーヌ_bu.arc").is_file());
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// The 7z files Rutile Ruby and Star Sapphire come as, whose programs are packed with the BCJ filter:
+    /// ORAS_HACKS_7Z=<folder with both> cargo test -p zakuro-android --lib oras -- --ignored
+    #[test]
+    #[ignore]
+    fn the_oras_hacks_unpack_whole() {
+        let archives = PathBuf::from(std::env::var_os("ORAS_HACKS_7Z").expect("ORAS_HACKS_7Z, the folder with both archives"));
+        for (archive, title) in [("Rutile_Ruby_679.7z", "000400000011c400"), ("Star_Sapphire_679.7z", "000400000011c500")] {
+            let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/zakuro-7z-oras-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&folder);
+            std::fs::create_dir_all(&folder).unwrap();
+            extract(&archives.join(archive), &folder, 1 << 30, 200_000).unwrap();
+            let hack = folder.join("luma/titles").join(title);
+            assert_eq!(std::fs::metadata(hack.join("code.bin")).unwrap().len(), 5_439_488, "{archive}");
+            assert!(hack.join("romfs/a/1/9/7").is_file() && folder.join("Extra_Files/Tools/pk3DS.exe").is_file(), "{archive}");
+            std::fs::remove_dir_all(&folder).unwrap();
+        }
+    }
 }

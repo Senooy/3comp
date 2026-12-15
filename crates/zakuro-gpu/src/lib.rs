@@ -424,7 +424,10 @@ impl Gpu {
     /// Whether the draw the registers describe is left out (see set_frame_skip).
     fn skips_draw<M: GpuMemory>(&mut self, memory: &M) -> bool {
         let target = (self.internal[REG_COLOR_BUFFER_ADDRESS] & 0x0FFF_FFFF) << 3;
-        self.frame_skip.skips_draw(memory.translate(target))
+        let target = memory.translate(target);
+        let format = ColorFormat::from_color_buffer((self.internal[REG_COLOR_BUFFER_FORMAT] >> 16) & 7);
+        let length = bottom_layer::pixels(self.internal[REG_FRAMEBUFFER_DIMENSIONS]) * format.bytes_per_pixel() as u32;
+        self.frame_skip.skips_draw(target..target.saturating_add(length))
     }
 
     fn prepare_bottom_draw<M: GpuMemory>(&mut self, memory: &M) -> Option<bottom_layer::Saved> {
@@ -508,9 +511,7 @@ impl Gpu {
             1 => LCD_BOTTOM_BASE,
             _ => return,
         };
-        if screen == 0 {
-            self.frame_skip.top_swapped();
-        }
+        self.frame_skip.swapped(screen as usize, left);
         // the picture meant for this buffer was left undrawn: the screen stays on the one it shows
         if self.frame_skip.holds_no_picture(left) {
             return;
@@ -549,13 +550,13 @@ impl Gpu {
         if end <= start {
             return;
         }
+        let address = memory.translate(start);
         // a picture left undrawn clears nothing: a screen can show the buffer the last picture was drawn into as
         // it is, with no copy made, and would show the clear
-        if self.frame_skip.skipping() {
+        if self.frame_skip.skips_fill(address..address.saturating_add(end - start)) {
             return;
         }
         let length = (end - start) as usize;
-        let address = memory.translate(start);
         let bytes = value.to_le_bytes();
         let pattern = &bytes[..if matches!(width, 2 | 3) { width as usize } else { 4 }];
         // tiles of a buffer the GPU keeps whole are cleared on it, see Hardware::set_held
@@ -618,10 +619,6 @@ impl Gpu {
             log::debug!("display transfer into the right eye's buffer 0x{output_paddr:08X} left out, nothing shows it");
             return;
         }
-        let top = self.framebuffers[0].is_left_buffer(output_paddr);
-        if self.frame_skip.skips_transfer(memory.translate(input_paddr), output_paddr, top) {
-            return;
-        }
         let input_width = input_dimensions & 0xFFFF;
         let input_height = input_dimensions >> 16;
 
@@ -667,6 +664,11 @@ impl Gpu {
             0
         };
         let output_paddr = output_paddr.wrapping_add(skew);
+        let top = self.framebuffers[0].is_left_buffer(output_paddr);
+        let filled = output_paddr..output_paddr.saturating_add(output_width.saturating_mul(output_height).saturating_mul(output_bpp as u32));
+        if self.frame_skip.skips_transfer(memory.translate(input_paddr), filled, top) {
+            return;
+        }
         let (input_base, output_base) = (memory.translate(input_paddr), memory.translate(output_paddr));
 
         log::debug!(

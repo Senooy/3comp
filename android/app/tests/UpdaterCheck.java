@@ -63,6 +63,10 @@ public final class UpdaterCheck {
         // 3comp starts again at 1.0.0: the release it came from is not offered again, its next one is
         require(!ExaltUpdater.newer("v1.0.0", "1.0.0"));
         require(ExaltUpdater.newer("v1.0.1", "1.0.0"));
+        // the changelog shown: no hash line, no Markdown marks
+        require(ExaltUpdater.readableNotes("## Fixes\r\n- *Fixed* **a** [crash](https://x.test/1)\r\n  - on start\r\n\r\nSHA-256: " + HASH + "\r\n")
+                .equals("Fixes\n• Fixed a crash\n  • on start"));
+        require(ExaltUpdater.readableNotes(null).isEmpty());
         System.out.println("UpdaterCheck: " + checks + " checks passed");
     }
 }

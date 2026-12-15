@@ -17,7 +17,8 @@ final class StateFiles {
 
     private final File dir;
 
-    StateFiles(File data, String id) { dir = new File(new File(data, "states"), id); }
+    /** id: the game's key; the runtime keeps a game's states under its title ID. */
+    StateFiles(File data, String id) { dir = new File(new File(data, "states"), GameKey.programId(id)); }
 
     File of(int slot, String kind) { return new File(dir, slot + "." + kind); }
 

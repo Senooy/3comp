@@ -87,8 +87,10 @@ final class ModLayout {
 
     /**
      * The folder that holds the mod when the user picked it or one above it: the picked folder itself when it holds mod
-     * files, else the shallowest folders below that do. A folder named for another game's title id is skipped; when
-     * several remain, the one named for this game, else none is chosen (it is ambiguous).
+     * files, else the shallowest folders below that do. Where one of those has a {@code luma/titles} folder, only that is
+     * looked in: it is what the mod installs, and the folders beside it are for PC tools (Rutile Ruby's
+     * Extra_Files/ROM_Files). A folder named for another game's title id is skipped; when several remain, the one named
+     * for this game, else none is chosen (it is ambiguous).
      */
     static ImportPlan.Entry findRoot(ImportPlan.Source source, ImportPlan.Entry picked, String titleId, List<String> notes) throws IOException {
         List<ImportPlan.Entry> level = new ArrayList<>(); level.add(picked);
@@ -104,7 +106,11 @@ final class ModLayout {
                 if (marked) {
                     if (isTitleFolder(folder.name) && !folder.name.equalsIgnoreCase(titleId)) other = true;
                     else found.add(folder);
-                } else for (ImportPlan.Entry entry : entries) if (entry.directory) next.add(entry);
+                } else {
+                    ImportPlan.Entry titles = lumaTitles(source, entries);
+                    if (titles != null) next.add(titles);
+                    else for (ImportPlan.Entry entry : entries) if (entry.directory) next.add(entry);
+                }
             }
             if (found.size() > 1) {
                 List<ImportPlan.Entry> named = new ArrayList<>();
@@ -116,6 +122,13 @@ final class ModLayout {
             level = next;
         }
         if (other) throw new IOException("This only has mods for other games, not game " + titleId + ".");
+        return null;
+    }
+
+    /** The {@code luma/titles} folder among these entries of a folder, or null. */
+    private static ImportPlan.Entry lumaTitles(ImportPlan.Source source, List<ImportPlan.Entry> entries) throws IOException {
+        for (ImportPlan.Entry entry : entries)
+            if (entry.directory && entry.name.equalsIgnoreCase("luma")) return child(source, entry, "titles", true);
         return null;
     }
 

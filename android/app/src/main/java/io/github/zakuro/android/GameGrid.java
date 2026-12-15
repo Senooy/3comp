@@ -69,6 +69,8 @@ final class GameGrid extends LinearLayout {
         boolean choiceLocked();
         /** The gear was tapped: the EmblemDS settings page opens, or closes when it is open. */
         void settings();
+        /** The console button was tapped: Console Settings opens, or closes when it is open. */
+        void consoleSettings();
         void leaveFolder(boolean carry);
         void drop(int position, int target);
         void cancel();
@@ -122,7 +124,7 @@ final class GameGrid extends LinearLayout {
             preview();
         }
     };
-    private final FrameLayout gear;
+    private final FrameLayout console, gear;
     /** The grid's body: the page of tiles, or the settings page over it (showPage). */
     private final FrameLayout body;
     private final Glass.WindowHost pageHost;
@@ -169,6 +171,9 @@ final class GameGrid extends LinearLayout {
         arrange = headerButton("picker/icon_grid.png", "Move", "Arrange games");
         arrange.setOnClickListener(v -> toggleArrange());
         arrange.setFocusable(false);
+        console = headerButton("picker/icon_console.png", "3DS", "Console Settings");
+        console.setOnClickListener(v -> { if (!listener.inputLocked() && !carrying()) listener.consoleSettings(); });
+        console.setFocusable(false);
         gear = headerButton("picker/icon_options.png", "\u2699", "3comp settings");
         gear.setOnClickListener(v -> { if (!listener.inputLocked() && !carrying()) listener.settings(); });
         gear.setFocusable(false);
@@ -326,7 +331,7 @@ final class GameGrid extends LinearLayout {
     private int lastSlot() { return items.size() - (folder == null ? 2 : 1); }
 
     private void updateHeader() {
-        boolean settings = gear.isActivated();
+        boolean settings = gear.isActivated() || console.isActivated();
         title.setTextSize(offered ? 14 : 17);
         back.setVisibility(!settings && folder != null ? VISIBLE : GONE);
         arrange.setVisibility(settings ? GONE : VISIBLE);
@@ -467,14 +472,18 @@ final class GameGrid extends LinearLayout {
         jumpTo(page());
     }
 
-    /** Shows a page (the EmblemDS settings) in the grid's place, on glass; the tiles, carts and cursor step aside. */
-    void showPage(View content) {
+    /**
+     * Shows a page (the EmblemDS settings, or the console's) in the grid's place, on glass; the tiles, carts and
+     * cursor step aside.
+     */
+    void showPage(View content, boolean consoles) {
         pageHost.removeAllViews();
         pageHost.addView(content, new FrameLayout.LayoutParams(-1, -1));
         // the carts' surface is over every view: it goes, or it would cover the page
         if (stage != null) stage.setVisibility(INVISIBLE);
         frame.setVisibility(INVISIBLE);
-        gear.setActivated(true);
+        gear.setActivated(!consoles);
+        console.setActivated(consoles);
         updateHeader();
         pageHost.setVisibility(VISIBLE);
     }
@@ -482,7 +491,7 @@ final class GameGrid extends LinearLayout {
     void naming(boolean open) {
         editing = open;
         // An on-top surface can cover an attached dialog, just as it covers the settings page.
-        if (stage != null && cartsFit) stage.setVisibility(open ? INVISIBLE : VISIBLE);
+        if (stage != null && cartsFit) stage.setVisibility(open || pageHost.getVisibility() == VISIBLE ? INVISIBLE : VISIBLE);
     }
 
     void finishExit() { pageHost.finishExit(); }
@@ -493,6 +502,7 @@ final class GameGrid extends LinearLayout {
         frame.setVisibility(VISIBLE);
         pageHost.close(() -> { if (stage != null && cartsFit) stage.setVisibility(VISIBLE); });
         gear.setActivated(false);
+        console.setActivated(false);
         updateHeader();
     }
 

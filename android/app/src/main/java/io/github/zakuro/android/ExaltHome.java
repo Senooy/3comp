@@ -57,10 +57,13 @@ public final class ExaltHome extends Activity {
         super.onResume();
         resumed = true;
         wallClock.play(!launching);
+        waitForIdle();
     }
 
     @Override protected void onPause() {
         resumed = false;
+        if (blackScreen != null) blackScreen.close();
+        waitForIdle();
         wallClock.play(false);
         super.onPause();
     }
@@ -196,7 +199,12 @@ public final class ExaltHome extends Activity {
         heading.setText(name());
         if (busy) {
             // only for a job that looks at it (setup, rebuild); a short save import just finishes
-            if (shownWork != null && !shownWork.done && shownWork.setCancelled != null) actions.addView(button("Stop", false, v -> { stopWork(); status.setText("Stopping…"); }));
+            if (building()) {
+                actions.addView(button("Stop", false, v -> { stopWork(); status.setText("Stopping…"); }));
+                Button black = button(BuildScreen.LABEL, false, v -> blackScreen());
+                BuildScreen.icon(this, look, black);
+                actions.addView(black);
+            }
         } else {
             boolean unfinished = EmblemGames.setupUnfinished(this, id);
             boolean launchFailed = EmblemGames.launchFailed(this, id);
@@ -263,6 +271,36 @@ public final class ExaltHome extends Activity {
 
     /** Stops the running job, when it can be stopped (setup, rebuild). */
     void stopWork() { if (shownWork != null && shownWork.setCancelled != null) shownWork.stop(); }
+
+    /** Whether a setup or rebuild runs: the jobs that can be stopped, and take long. */
+    private boolean building() { return shownWork != null && !shownWork.done && shownWork.setCancelled != null; }
+
+    /** The black screen over the running build, or null. */
+    private BuildScreen blackScreen;
+    /** Whether this page was the last one touched: with two screens, another app may be in use on the other one. */
+    private boolean topResumed;
+    private final Runnable goBlack = () -> { if (topResumed) blackScreen(); };
+
+    /** Turns both screens black while the game is built, with its progress on this one. */
+    void blackScreen() {
+        if (!resumed || blackScreen != null || !building()) return;
+        getWindow().getDecorView().removeCallbacks(goBlack);
+        blackScreen = BuildScreen.show(this, wizard != null ? wizard.gameName() : name(), shownWork.progress, () -> { blackScreen = null; waitForIdle(); });
+    }
+
+    /** Goes black once nothing was pressed for a while during a build. */
+    private void waitForIdle() {
+        getWindow().getDecorView().removeCallbacks(goBlack);
+        if (resumed && topResumed && blackScreen == null && building()) getWindow().getDecorView().postDelayed(goBlack, BuildScreen.IDLE_MS);
+    }
+
+    @Override public void onUserInteraction() { super.onUserInteraction(); waitForIdle(); }
+
+    @Override public void onTopResumedActivityChanged(boolean top) {
+        super.onTopResumedActivityChanged(top);
+        topResumed = top;
+        waitForIdle();
+    }
 
     String workStatus() { return shownWork != null ? shownWork.status : ""; }
 
@@ -571,6 +609,8 @@ public final class ExaltHome extends Activity {
         private Page shown;
         /** the latest progress; then the result, once done */
         String status;
+        /** how far that step is, and when it should be done */
+        final BuildProgress progress = new BuildProgress();
         boolean done;
         /** a setup: the title it set up (written by the worker before its result is posted) */
         volatile String made;
@@ -582,6 +622,7 @@ public final class ExaltHome extends Activity {
 
         private Work(String page, String status, java.util.concurrent.Executor ui, java.util.function.Consumer<Boolean> setCancelled) {
             this.page = page; this.status = status; this.ui = ui; this.setCancelled = setCancelled;
+            progress.update(status, BuildProgress.UNKNOWN, BuildProgress.now());
         }
 
         void stop() {
@@ -625,7 +666,12 @@ public final class ExaltHome extends Activity {
 
         static void detach(Page shown) { if (current != null && current.shown == shown) current.shown = null; }
 
-        @Override public void say(String text) { ui.execute(() -> { status = text; update(); }); }
+        @Override public void say(String text) { say(text, BuildProgress.UNKNOWN); }
+
+        @Override public void say(String text, double fraction) {
+            long now = BuildProgress.now();
+            ui.execute(() -> { status = text; progress.update(text, fraction, now); update(); });
+        }
 
         private void update() {
             if (shown == null) return;
@@ -661,12 +707,14 @@ public final class ExaltHome extends Activity {
                 getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                 if (wizard != null) wizard.show();
                 else { progress.setVisibility(View.VISIBLE); refresh(); }
+                waitForIdle();
             }
             if (wizard != null) wizard.working(work.status);
             else status.setText(work.status);
             return;
         }
         busy = false;
+        if (blackScreen != null) blackScreen.close();
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if (wizard == null) { progress.setVisibility(View.GONE); status.setText(work.status); refresh(); return; }
         if (work.made == null) { wizard.failed(work.status); return; }

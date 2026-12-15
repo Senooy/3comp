@@ -4,6 +4,8 @@ mod archive;
 #[cfg(any(target_os = "android", test))]
 mod logo;
 #[cfg(any(target_os = "android", test))]
+mod mii_assets;
+#[cfg(any(target_os = "android", test))]
 mod cart_art;
 #[cfg(any(target_os = "android", test))]
 mod banner_model;

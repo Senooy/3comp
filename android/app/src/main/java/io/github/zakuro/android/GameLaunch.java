@@ -8,9 +8,10 @@ import java.io.FileInputStream;
 /** Both launchers resolve installed files here; external Intents cannot select native code. */
 final class GameLaunch {
     static Intent intent(Context context, String id) throws Exception {
-        if (id == null || !id.matches("[0-9A-F]{16}")) throw new java.io.IOException("Invalid game ID");
+        if (!GameKey.valid(id)) throw new java.io.IOException("Invalid game ID");
         File version = GameImport.active(context,id);
         checkCode(context, id);
+        Exalt.requireHack(context, id);
         if (EmblemGames.entry(id) != null) {
             if (ExaltSetup.codeUnrecorded(context,id)) android.util.Log.w("EmblemDS", id + " runs code built before EmblemDS recorded what it is built from");
             version = prepareMods(context, id, version);

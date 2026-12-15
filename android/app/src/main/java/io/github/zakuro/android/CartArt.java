@@ -32,7 +32,7 @@ final class CartArt {
     private static final String READ_MARK = "read-4";
     private static final String MODEL_FILE = "banner_model.bin";
 
-    private static File folder(Context c, String id) { return new File(c.getFilesDir(), "emblem/art/" + id); }
+    static File folder(Context c, String id) { return new File(c.getFilesDir(), "emblem/art/" + id); }
 
     /** Reads the art from the installed game again (after a new setup). Call off the main thread. */
     static void refresh(Context c, String id) {

@@ -38,7 +38,7 @@ final class Backdrop {
     /** Titles being read right now, so a picker that resumes again doesn't start a second read. */
     private static final Set<String> reading = new HashSet<>();
 
-    private static File folder(Context c, String id) { return new File(c.getFilesDir(), "emblem/backdrop/" + id); }
+    static File folder(Context c, String id) { return new File(c.getFilesDir(), "emblem/backdrop/" + id); }
 
     /** Whether the game was read (perhaps before its texture pack changed): its pictures can be shown. */
     static boolean extracted(Context c, String id) { return new File(folder(c, id), DONE).isFile(); }
@@ -67,7 +67,7 @@ final class Backdrop {
     /** The game's texture pack folder, or null without one. */
     private static File textures(Context c, String id) {
         File version = EmblemGames.version(c, id);
-        return GameSettings.hasTextures(version, id) ? new File(version, "data/mods/" + id + "/textures") : null;
+        return GameSettings.hasTextures(version, id) ? new File(GameImport.modsDir(version, id), "textures") : null;
     }
 
     /**
