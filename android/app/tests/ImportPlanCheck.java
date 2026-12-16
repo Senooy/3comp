@@ -124,7 +124,7 @@ public final class ImportPlanCheck {
         tree.directory("root", "title-folder", TITLE);
         tree.file("title-folder", "rom", "game.3ds", romHeader(FOUR_GIB), FOUR_GIB);
         tree.directory("title-folder", "arm", "arm64");
-        tree.file("arm", "code", "title.so", NativeFixture.elf(4, false));
+        tree.file("arm", "code", "title.so", NativeFixture.elf(NativeLibrary.ABI, false));
         tree.directory("title-folder", "x86", "x86_64");
         tree.file("x86", "x86-code", "title.so", elf(62));
         tree.directory("title-folder", "textures", "textures");
@@ -239,9 +239,9 @@ public final class ImportPlanCheck {
         final Tree badFont = tree; rejects(() -> ImportPlan.inspect(badFont, "root"), "unreadable selected sysdata");
         tree = valid(); tree.blobs.get("pack").readable = false;
         final Tree badPack = tree; rejects(() -> ImportPlan.inspect(badPack, "root"), "unreadable selected pack manifest");
-        tree = valid(); tree.file("arm", "another-arm64", "other.so", NativeFixture.elf(4, false));
+        tree = valid(); tree.file("arm", "another-arm64", "other.so", NativeFixture.elf(NativeLibrary.ABI, false));
         tree.directory("root", "second-arm64-dir", "other-build");
-        tree.file("second-arm64-dir", "second-arm64", "title.so", NativeFixture.elf(4, false));
+        tree.file("second-arm64-dir", "second-arm64", "title.so", NativeFixture.elf(NativeLibrary.ABI, false));
         final Tree duplicateArm64 = tree; rejects(() -> ImportPlan.inspect(duplicateArm64, "root"), "multiple ARM64 libraries");
         tree = valid(); reportedSize(tree, "title-folder", "rom", FOUR_GIB - 512);
         final Tree changedSize = tree; rejects(() -> ImportPlan.inspect(changedSize, "root"), "reported size mismatch");
@@ -250,8 +250,8 @@ public final class ImportPlanCheck {
         final Tree overflow = tree; rejects(() -> ImportPlan.inspect(overflow, "root"), "byte size overflow");
     }
     private static void incompatibleCode() throws Exception {
-        for (byte[] bytes : new byte[][]{elf(183), NativeFixture.elf(5, true),
-                NativeFixture.elf(6, false), NativeFixture.elf(4, true)}) {
+        for (byte[] bytes : new byte[][]{elf(183), NativeFixture.elf(NativeLibrary.ABI, true),
+                NativeFixture.elf(NativeLibrary.ABI + 1, false), NativeFixture.elf(NativeLibrary.OLDEST_ABI - 1, false)}) {
             Tree tree = valid();
             tree.blobs.get("code").prefix = bytes;
             tree.blobs.get("code").length = bytes.length;
@@ -373,7 +373,7 @@ public final class ImportPlanCheck {
     }
     private static void componentPlans() throws Exception {
         Tree nativeOnly = new Tree();
-        byte[] code = NativeFixture.elf(4, false);
+        byte[] code = NativeFixture.elf(NativeLibrary.ABI, false);
         nativeOnly.file("root", "code", "replacement.so", code);
         ImportPlan nativePlan = ImportPlan.nativeCode(nativeOnly,
                 new ImportPlan.Entry("code", "replacement.so", false, code.length), TITLE);
@@ -382,9 +382,9 @@ public final class ImportPlanCheck {
         check(nativePlan.code.id.equals("code") && nativePlan.bytes == code.length
                 && item(nativePlan, "code").destination.equals("code/title.so"), "Wrong native replacement plan");
         check(nativeOnly.listed.isEmpty() && nativeOnly.opens == 1, "Native replacement scanned other source files");
-        nativeOnly.blobs.get("code").prefix = NativeFixture.elf(5, true);
+        nativeOnly.blobs.get("code").prefix = NativeFixture.elf(NativeLibrary.ABI, true);
         rejects(() -> ImportPlan.nativeCode(nativeOnly,
-                new ImportPlan.Entry("code", "replacement.so", false, code.length), TITLE), "ABI 5 replacement");
+                new ImportPlan.Entry("code", "replacement.so", false, code.length), TITLE), "fast-memory replacement");
 
         Tree textures = valid();
         ImportPlan pack = ImportPlan.texturePack(textures, "textures", TITLE);
@@ -465,7 +465,7 @@ public final class ImportPlanCheck {
         reportedSize(tree, "arm", "code", -1);
         reportedSize(tree, "texture-sub", "texture", -1);
         ImportPlan plan = ImportPlan.inspect(tree, "root");
-        check(plan.rom.size == FOUR_GIB && plan.code.size == NativeFixture.elf(4, false).length,
+        check(plan.rom.size == FOUR_GIB && plan.code.size == NativeFixture.elf(NativeLibrary.ABI, false).length,
                 "Unknown sizes were not resolved");
         for (ImportPlan.Item item : plan.files) check(item.source.size >= 0, "Unknown size leaked into plan");
         long total = 0; for (ImportPlan.Item item : plan.files) total += item.source.size;

@@ -678,7 +678,7 @@ final class ExaltSetup {
         return (bytes, files, file) -> ui.say(String.format(Locale.ROOT, "Adding %s… %.1f MB, %d files", name, bytes / 1048576.0, files));
     }
 
-    /** Adds a picked mod to the game's layers; false for a texture pack or HD movies, which need the installed game. */
+    /** Adds a picked mod to the game's layers; false for a texture pack, HD movies or loose files, which need the installed game. */
     private static boolean addMod(Context c, String id, Extra extra, Ui ui, Result result) throws Exception {
         if (ui.cancelled()) throw new IOException("Stopped.");
         String name = extraName(c, extra);

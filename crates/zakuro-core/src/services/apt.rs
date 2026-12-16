@@ -22,6 +22,8 @@ const ANY_LIBRARY_APPLET: u32 = 0x400;
 /// the ids titles start library applets by.
 const LIBRARY_APPLETS_FIRST: u32 = 0x401;
 const LIBRARY_APPLETS_LAST: u32 = 0x4FF;
+/// 0xC8A0CC04, InvalidAppletSlot: there is no library applet to cancel.
+const ERROR_NO_LIBRARY_APPLET: u32 = 0xC8A0_CC04;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Parameter {
@@ -370,6 +372,33 @@ pub fn handle(system: &mut System, buffer: &CommandBuffer, header: Header) -> bo
                 },
             );
             buffer.reply(&mut system.memory, command, &[]);
+            true
+        }
+        // CancelLibraryApplet(app exiting). the applet is told to cancel and
+        // closes, waking its caller the way an applet closing on its own
+        // does: Azahar's applets close with WakeupByExit, and Bravely Second
+        // takes that and WakeupByCancel alike. Bravely Second has the
+        // keyboard prepared while its menu is open, cancels it as the menu
+        // closes and waits for that wake-up.
+        0x003B => {
+            if let Some(applet) = system.services.apt.library_applet.take() {
+                // prepared and never started, it has no result to hand back
+                send_parameter(
+                    system,
+                    Parameter {
+                        sender: applet,
+                        destination: APPLICATION,
+                        signal: SIGNAL_WAKEUP_BY_EXIT,
+                        buffer: Vec::new(),
+                        object: None,
+                    },
+                );
+                buffer.reply(&mut system.memory, command, &[]);
+            } else if super::keyboard::cancel(system) {
+                buffer.reply(&mut system.memory, command, &[]);
+            } else {
+                buffer.reply_error(&mut system.memory, command, ERROR_NO_LIBRARY_APPLET);
+            }
             true
         }
         // PrepareToStartApplication / StartApplication and the rest of the

@@ -245,7 +245,7 @@ public final class GameImportCheck {
         String redacted = Diagnostics.redact("W/x: opened content://com.android.externalstorage.documents/tree/primary%3APrivate%20Folder/document/a and file:///storage/emulated/0/Roms/x.3ds done");
         require(!redacted.contains("Private") && !redacted.contains("Roms") && redacted.contains("opened <uri removed> and <uri removed> done"));
         File old = new File(dir, "old.so"), current = new File(dir, "current.so");
-        Files.write(old.toPath(), NativeFixture.elf(4, false)); Files.write(current.toPath(), NativeFixture.elf(5, false, NativeLibrary.GENERATION));
+        Files.write(old.toPath(), NativeFixture.elf(NativeLibrary.ABI, false)); Files.write(current.toPath(), NativeFixture.elf(NativeLibrary.ABI, false, NativeLibrary.GENERATION));
         StringBuilder hex = new StringBuilder();
         for (byte value : java.security.MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(old.toPath()))) hex.append(String.format("%02x", value));
         require(GameImport.sha256(old).equals(hex.toString()) && hex.length() == 64);
@@ -292,7 +292,7 @@ public final class GameImportCheck {
             header[4] = 2; header[5] = 1; header[16] = 3; header[18] = (byte) 183;
             Files.write(elf.toPath(), header); require(GameImport.arm64(elf));
             header[18] = 62; Files.write(elf.toPath(), header); require(!GameImport.arm64(elf));
-            Files.write(elf.toPath(), NativeFixture.elf(4, false));
+            Files.write(elf.toPath(), NativeFixture.elf(NativeLibrary.ABI, false));
             require(GameImport.arm64(elf));
             try (java.nio.channels.SeekableByteChannel source = Files.newByteChannel(elf.toPath())) {
                 NativeLibrary.inspect(source).requireCompatible();

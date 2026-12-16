@@ -2,9 +2,12 @@ package io.github.zakuro.android;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -20,6 +23,9 @@ import java.util.Set;
  *       which mods ship for the player to rename to {@code code.ips}: the one for this game's region is that file.</li>
  * </ul>
  * {@code dlc} and {@code global} (Fates and Echoes only) are reported, not imported.
+ *
+ * <p>A mod with none of these folders ships loose files (most Mario Kart 7 tracks are one {@code .szs}): each is placed
+ * where the game's own RomFS has a file or folder for it, and code patches under other names are taken as they are.
  */
 final class ModLayout {
     /** A file of a layer: where it comes from and its path in the layer's folder. */
@@ -30,6 +36,8 @@ final class ModLayout {
     /** A mod switched on or off as one. */
     static final class Layer {
         final String name; final List<Item> files = new ArrayList<>();
+        /** One of several code patches, often versions of one change: it comes in switched off for the player to choose. */
+        boolean choice;
         Layer(String name) { this.name = name; }
         boolean changesCode() {
             for (Item item : files) if (item.destination.startsWith("code/") || item.destination.startsWith("ips/") || isModule(item.destination)) return true;
@@ -40,6 +48,11 @@ final class ModLayout {
         final List<Layer> layers = new ArrayList<>();
         /** Things in the folder that were left out, in words for the player. */
         final List<String> notes = new ArrayList<>();
+    }
+    /** The files of the installed game's RomFS, which place a mod's loose files. */
+    interface GameFiles {
+        /** Their paths, / separated; null when the game is not set up, so nothing is known. */
+        List<String> paths() throws IOException;
     }
 
     /**
@@ -142,7 +155,7 @@ final class ModLayout {
      * The layers of the mod in the folder: the folder's own files (named packName unless the folder has a name of its
      * own, as a mod's folder usually does), and one per modpack. Null when it holds nothing of a mod.
      */
-    static Result detect(ImportPlan.Source source, ImportPlan.Entry picked, String packName, String titleId, String product) throws IOException {
+    static Result detect(ImportPlan.Source source, ImportPlan.Entry picked, String packName, String titleId, String product, GameFiles game) throws IOException {
         Result result = new Result();
         if (picked.name.equalsIgnoreCase("romfs") || picked.name.equalsIgnoreCase("romfs_ext")) {
             // a folder that is itself the romfs
@@ -152,7 +165,7 @@ final class ModLayout {
             return result.layers.isEmpty() ? null : result;
         }
         ImportPlan.Entry root = findRoot(source, picked, titleId, result.notes);
-        if (root == null) return null;
+        if (root == null) return loose(source, picked, packName, titleId, product, game, result);
         String own = isTitleFolder(root.name) || root.name.isEmpty() ? packName : root.name;
         Layer base = new Layer(own);
         int[] count = new int[1];
@@ -174,11 +187,209 @@ final class ModLayout {
         }
         if (!left.isEmpty()) result.notes.add("Not imported: " + String.join(", ", left) + ".");
         if (!base.files.isEmpty()) result.layers.add(0, base);
+        return checked(result);
+    }
+
+    /** The result with its layers' names checked (the same name twice would overwrite one layer), or null without layers. */
+    private static Result checked(Result result) throws IOException {
         if (result.layers.isEmpty()) return null;
-        // the same name twice would overwrite one layer with the other
         Set<String> used = new HashSet<>();
         for (Layer layer : result.layers) if (!used.add(layer.name.toLowerCase(Locale.ROOT))) throw new IOException("Two parts of this mod are both called “" + layer.name + "”.");
         return result;
+    }
+
+    /** A loose file of a mod: its path in the picked folder, split, and the file. */
+    private static final class Loose {
+        final String path; final String[] parts; final ImportPlan.Entry source;
+        Loose(Item item) { path = item.destination; parts = path.split("/"); source = item.source; }
+        /** Its path from part {@code from} up to, not including, part {@code to}. */
+        String span(int from, int to) { return String.join("/", java.util.Arrays.asList(parts).subList(from, to)); }
+    }
+
+    /** The game's RomFS by lower-case path, folder and file name. */
+    private static final class Index {
+        final Map<String, String> files = new HashMap<>(), folders = new HashMap<>();
+        final Map<String, List<String>> named = new HashMap<>();
+        Index(List<String> paths) {
+            for (String path : paths) {
+                files.put(path.toLowerCase(Locale.ROOT), path);
+                named.computeIfAbsent(path.substring(path.lastIndexOf('/') + 1).toLowerCase(Locale.ROOT), n -> new ArrayList<>()).add(path);
+                for (int slash = path.indexOf('/'); slash >= 0; slash = path.indexOf('/', slash + 1))
+                    folders.put(path.substring(0, slash).toLowerCase(Locale.ROOT), path.substring(0, slash));
+            }
+        }
+    }
+
+    /** What mod pages put beside a mod's files: never matched to the game by name alone. */
+    private static final Set<String> DOCUMENTS = new HashSet<>(java.util.Arrays.asList("txt", "md", "pdf", "url", "html", "jpg", "jpeg", "gif", "webp"));
+
+    private static String extension(String name) {
+        int dot = name.lastIndexOf('.');
+        return dot <= 0 ? "" : name.substring(dot + 1).toLowerCase(Locale.ROOT);
+    }
+
+    /** The files below picked that may be a mod's: not what macOS adds, nor what is in another game's title folder. */
+    private static List<Loose> looseFiles(ImportPlan.Source source, ImportPlan.Entry picked, String titleId) throws IOException {
+        Layer all = new Layer("");
+        walk(source, picked, "", all, new int[1], 0);
+        List<Loose> out = new ArrayList<>();
+        next: for (Item item : all.files) {
+            Loose file = new Loose(item);
+            for (int i = 0; i < file.parts.length; i++) {
+                String part = file.parts[i];
+                if (part.equals("__MACOSX") || part.startsWith("._") || part.equals(".DS_Store")) continue next;
+                if (i < file.parts.length - 1 && isTitleFolder(part) && !part.equalsIgnoreCase(titleId)) continue next;
+            }
+            out.add(file);
+        }
+        return out;
+    }
+
+    /** Whether there is a picture named as Citra dumps textures (tex1_…), as texture packs name theirs. */
+    private static boolean holdsDumpedTexture(ImportPlan.Source source, ImportPlan.Entry folder, int depth) throws IOException {
+        for (ImportPlan.Entry entry : source.children(folder.id)) {
+            String lower = entry.name.toLowerCase(Locale.ROOT);
+            if (!entry.directory && lower.startsWith("tex1_") && lower.endsWith(".png")) return true;
+            if (entry.directory && depth < MAX_DEPTH && holdsDumpedTexture(source, entry, depth + 1)) return true;
+        }
+        return false;
+    }
+
+    private static Result loose(ImportPlan.Source source, ImportPlan.Entry picked, String packName, String titleId, String product, GameFiles game, Result result) throws IOException {
+        // a texture pack is left to its importer, which has its own rules for names and notes beside the pictures
+        if (holdsDumpedTexture(source, picked, 0)) return null;
+        List<Loose> patches = new ArrayList<>(), others = new ArrayList<>();
+        for (Loose file : looseFiles(source, picked, titleId)) {
+            String type = extension(file.source.name);
+            if (type.equals("ips")) patches.add(file);
+            else if (!type.equals("png")) others.add(file);
+        }
+        Layer base = new Layer(isTitleFolder(picked.name) || picked.name.isEmpty() ? packName : picked.name);
+        List<String> paths = game == null || others.isEmpty() ? null : game.paths();
+        if (paths != null) placeInRomfs(new Index(paths), others, base, result.notes);
+        else if (!others.isEmpty()) {
+            List<String> names = new ArrayList<>();
+            for (Loose file : others) names.add(file.path);
+            result.notes.add("Not imported: " + list(names) + ".");
+        }
+        List<Loose> choices = regionPatches(source, picked, patches, titleId, product, base);
+        if (choices.size() == 1 && base.files.stream().noneMatch(item -> item.destination.startsWith("code/")))
+            base.files.add(new Item(choices.get(0).source, "ips/" + choices.get(0).source.name));
+        else addChoices(choices, result);
+        if (!base.files.isEmpty()) result.layers.add(0, base);
+        return checked(result);
+    }
+
+    /**
+     * Each file goes where the game has it: the longest end of its path that is a path of the game's; else a new file
+     * in a folder of the game's (two folders deep, or below a folder another file showed to be the romfs); else the one
+     * file of the game with its name. A name several files have, or two files for one place, refuse the whole mod.
+     */
+    private static void placeInRomfs(Index index, List<Loose> files, Layer layer, List<String> notes) throws IOException {
+        Map<Loose, String> placed = new LinkedHashMap<>();
+        Set<String> romfsRoots = new HashSet<>();
+        for (Loose file : files)
+            for (int from = 0; from < file.parts.length - 1; from++) {
+                String found = index.files.get(file.span(from, file.parts.length).toLowerCase(Locale.ROOT));
+                if (found == null) continue;
+                placed.put(file, found);
+                romfsRoots.add(file.span(0, from));
+                break;
+            }
+        List<String> left = new ArrayList<>();
+        String ambiguous = null;
+        for (Loose file : files) {
+            if (placed.containsKey(file)) continue;
+            String name = file.source.name, type = extension(name);
+            // saves and archives of the game's own are bare numbers or words: too little to go by
+            if (type.isEmpty() || DOCUMENTS.contains(type)) { left.add(file.path); continue; }
+            String found = newFile(index, file, romfsRoots);
+            List<String> same = index.named.get(name.toLowerCase(Locale.ROOT));
+            if (found == null && same != null && same.size() == 1) found = same.get(0);
+            if (found != null) placed.put(file, found);
+            else {
+                left.add(file.path);
+                if (same != null && ambiguous == null) ambiguous = "“" + file.path + "” could be any of " + same.size() + " files of the game ("
+                        + String.join(", ", same.subList(0, Math.min(3, same.size()))) + (same.size() > 3 ? ", …" : "")
+                        + "), and the mod does not say which. It needs a romfs folder laid out as the game's.";
+            }
+        }
+        if (ambiguous != null) throw new IOException(ambiguous);
+        if (!left.isEmpty()) notes.add("Not imported: " + list(left) + ".");
+        if (placed.isEmpty()) return;
+        Map<String, String> taken = new HashMap<>();
+        for (Map.Entry<Loose, String> place : placed.entrySet()) {
+            String other = taken.put(place.getValue().toLowerCase(Locale.ROOT), place.getKey().path);
+            if (other != null) throw new IOException("“" + other + "” and “" + place.getKey().path + "” are both for the game's " + place.getValue()
+                    + ", so they look like versions to choose from. Import the folder of the one you want.");
+            layer.files.add(new Item(place.getKey().source, "romfs/" + place.getValue()));
+        }
+        notes.add("Placed by the game's own file names: " + list(new ArrayList<>(placed.values())) + ".");
+    }
+
+    private static String newFile(Index index, Loose file, Set<String> romfsRoots) {
+        int last = file.parts.length - 1;
+        for (int from = 0; from < last; from++) {
+            String folder = index.folders.get(file.span(from, last).toLowerCase(Locale.ROOT));
+            if (folder != null && (last - from > 1 || romfsRoots.contains(file.span(0, from)))) return folder + "/" + file.source.name;
+        }
+        return null;
+    }
+
+    /**
+     * Takes the patches named for a region (NA.ips, EU.ips, …) or for this title: the one for this game becomes the
+     * layer's code.ips, by regionPatch's rule. Returns the patches under other names.
+     */
+    private static List<Loose> regionPatches(ImportPlan.Source source, ImportPlan.Entry picked, List<Loose> patches, String titleId, String product, Layer layer) throws IOException {
+        Set<String> regional = new HashSet<>();
+        regional.add(titleId.toLowerCase(Locale.ROOT));
+        for (String code : new String[]{"J", "P", "E"}) regional.addAll(java.util.Arrays.asList(regionNames(code)));
+        Map<String, List<Loose>> folders = new LinkedHashMap<>();
+        List<Loose> others = new ArrayList<>();
+        for (Loose file : patches) {
+            String stem = file.source.name.substring(0, file.source.name.length() - 4).toLowerCase(Locale.ROOT);
+            if (regional.contains(stem)) folders.computeIfAbsent(file.span(0, file.parts.length - 1), f -> new ArrayList<>()).add(file);
+            else others.add(file);
+        }
+        if (folders.size() > 1) throw new IOException("This has code patches by region in several folders (" + list(new ArrayList<>(folders.keySet()))
+                + "), so they look like versions to choose from. Import the folder of the one you want.");
+        for (List<Loose> folder : folders.values()) {
+            ImportPlan.Entry at = picked;
+            String[] parts = folder.get(0).parts;
+            for (int i = 0; i < parts.length - 1; i++) at = child(source, at, parts[i], true);
+            regionPatch(source, at, titleId, product, layer);
+        }
+        return others;
+    }
+
+    /** Several patches: a layer each, switched off, so versions of one change are never applied together. */
+    private static void addChoices(List<Loose> patches, Result result) {
+        if (patches.isEmpty()) return;
+        Map<String, Integer> names = new HashMap<>();
+        for (Loose file : patches) names.merge(file.source.name.toLowerCase(Locale.ROOT), 1, Integer::sum);
+        for (Loose file : patches) {
+            String name = file.source.name, stem = name.substring(0, name.length() - 4);
+            // the same name in two folders: the folder tells them apart
+            if (names.get(name.toLowerCase(Locale.ROOT)) > 1 && file.parts.length > 1) stem = file.parts[file.parts.length - 2] + " " + stem;
+            Layer layer = new Layer(stem);
+            layer.choice = true;
+            layer.files.add(new Item(file.source, "ips/" + name));
+            result.layers.add(layer);
+        }
+        result.notes.add("The code patches came in switched off, because they may be versions of one change: switch on the ones you want in Mods.");
+    }
+
+    private static String list(List<String> names) {
+        return String.join(", ", names.subList(0, Math.min(4, names.size()))) + (names.size() > 4 ? " and " + (names.size() - 4) + " more" : "");
+    }
+
+    /** Why a folder that is neither a mod nor a texture pack is refused: what it holds, and what would make it a mod. */
+    static String refusal(ImportPlan.Source source, ImportPlan.Entry picked, String what, String titleId, boolean setUp) throws IOException {
+        List<String> names = new ArrayList<>();
+        for (Loose file : looseFiles(source, picked, titleId)) names.add(file.path);
+        return "This " + what + " holds neither a mod (romfs, ips or modpacks folders, or a code patch) nor PNG pictures (a texture pack). "
+                + (names.isEmpty() ? "It holds no files for this game."
+                : "It holds " + list(names) + (setUp ? ", and none of them could be placed among the game's files." : ". Loose game files can be placed only once the game is set up."));
     }
 
     private static void modpacks(ImportPlan.Source source, ImportPlan.Entry folder, String packName, String titleId, Result result) throws IOException {

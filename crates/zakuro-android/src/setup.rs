@@ -221,7 +221,7 @@ pub extern "system" fn Java_io_github_zakuro_android_ExaltSetup_nativeCodeIdenti
 fn code_identity(program_id: u64, update: Option<&Path>) -> Result<String, String> {
     let update = update.map(|path| load_update(program_id, path)).transpose()?;
     let sources = code_cache::override_sources(program_id, update.as_ref().map(|update| update.title.exheader.remaster_version))?;
-    Ok(code_cache::identity(&sources, update.map(|update| (update.title_id, update.version))))
+    Ok(code_cache::identity(&sources, update.map(|update| (update.title_id, update.version)), recomp_abi::Memory::here()))
 }
 
 /// Builds the layers into `layers/<name>` and the game code into `work/title.so`, from the game's update
@@ -356,7 +356,10 @@ fn compile(
         format!("-resource-dir={}", kit.join("lib/clang/21").display()),
         format!("--ld-path={}", programs.join("libexalt-ld-.so").display()),
     ];
-    let flags: Vec<&str> = paths.iter().map(String::as_str).chain(FLAGS).collect();
+    // code that reaches memory as this device can give it, through page tables where it can't make views
+    let memory = recomp_abi::Memory::here();
+    log::info!("EmblemDS setup: the game code reaches memory through {memory:?}");
+    let flags: Vec<&str> = paths.iter().map(String::as_str).chain(FLAGS).chain(memory.compiler_flags().iter().copied()).collect();
     let compiler = recomp3ds::compile::Compiler::new(programs.join("libexalt-clang.so"), &flags);
     if !compiler.runs() {
         return Err("The compiler that comes with 3comp does not run on this device.".into());
@@ -386,7 +389,7 @@ fn compile(
         return Err("Setup was stopped.".into());
     }
     let kept = code_cache::ObjectCache::open(cache)?;
-    let plan = kept.plan(&c.dir, &c.sources, &toolchain(programs)?)?;
+    let plan = kept.plan(&c.dir, &c.sources, &toolchain(programs, memory)?)?;
     log::info!("EmblemDS setup: {} of {} files reused from the last build, {} to compile", c.sources.len() - plan.compile.len(), c.sources.len(), plan.compile.len());
     let size = |source: &str| std::fs::metadata(c.dir.join(source)).map_or(0, |file| file.len());
     let to_compile = plan.compile.iter().map(|source| size(source)).sum::<u64>().max(1);
@@ -423,13 +426,14 @@ fn compile(
 }
 
 /// What decides the objects besides their C, for code_cache's keys: the 3dsrecomp revision (its
-/// compiler flags), setup's own flags and clang's version. The kit's headers come with that clang.
-fn toolchain(programs: &Path) -> Result<String, String> {
+/// compiler flags), setup's own flags with the memory mode's and clang's version. The kit's headers come with that clang.
+fn toolchain(programs: &Path, memory: recomp_abi::Memory) -> Result<String, String> {
     let clang = programs.join("libexalt-clang.so");
     let output = std::process::Command::new(&clang).arg("--version").output().map_err(|e| format!("{}: {e}", clang.display()))?;
     if !output.status.success() {
         return Err(format!("The compiler that comes with EmblemDS gives no version ({}).", output.status));
     }
     let version = code_cache::compiler_version(&String::from_utf8_lossy(&output.stdout));
-    Ok(format!("{}\n{}\n{version}", code_cache::RECOMP_REV, FLAGS.join(" ")))
+    let flags: Vec<&str> = FLAGS.iter().chain(memory.compiler_flags()).copied().collect();
+    Ok(format!("{}\n{}\n{version}", code_cache::RECOMP_REV, flags.join(" ")))
 }

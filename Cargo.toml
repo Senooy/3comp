@@ -31,7 +31,7 @@ log = "0.4"
 thiserror = "2"
 bitflags = { version = "2", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
-recomp-abi = { git = "https://github.com/teton-dev/3dsrecomp", rev = "e5d98af23f72bcfe878ea0941ac81a57d32a8d1c" }
+recomp-abi = { git = "https://github.com/teton-dev/3dsrecomp", rev = "a131b19cbd982fa5ced85a6aba4f3fbcdf6d6dde" }
 rayon = "1"
 memmap2 = "0.9"
 bytemuck = { version = "1", features = ["derive"] }

@@ -7,6 +7,7 @@ mod logo;
 mod mii_assets;
 #[cfg(any(target_os = "android", test))]
 mod cart_art;
+mod romfs_list;
 #[cfg(any(target_os = "android", test))]
 mod banner_model;
 #[cfg(any(target_os = "android", test))]

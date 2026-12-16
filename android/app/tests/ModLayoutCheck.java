@@ -26,7 +26,109 @@ public final class ModLayoutCheck {
     }
 
     private static ModLayout.Result detect(File folder, String id, String product) throws IOException {
-        return ModLayout.detect(new FolderSource(), new ImportPlan.Entry(folder.getPath(), folder.getName(), true, -1), "Pack", id, product);
+        return detect(folder, id, product, null);
+    }
+
+    private static ModLayout.Result detect(File folder, String id, String product, List<String> game) throws IOException {
+        return ModLayout.detect(new FolderSource(), new ImportPlan.Entry(folder.getPath(), folder.getName(), true, -1), "Pack", id, product,
+                () -> game);
+    }
+
+    /** Some of the RomFS paths of Mario Kart 7, Awakening and Super Mario 3D Land, spelled as the games spell them. */
+    private static final List<String> ROMFS = Arrays.asList("Common.szs", "Course/Gsfc_RainbowRoad.szs", "Course/Gctr_RainbowRoad.szs",
+            "banner/US/banner.bnr", "banner/EU/banner.bnr", "map/unit/a.ctpk.lz", "GameData/GameData.bin.lz", "ObjectData/Mario.szs", "a/0/0/8");
+
+    private static void refused(File folder, String id, String why) throws IOException {
+        try { detect(folder, id, PRODUCT.get(id), ROMFS); throw new AssertionError(folder.getName() + " was accepted"); }
+        catch (IOException expected) { check(expected.getMessage().contains(why), expected.getMessage()); }
+    }
+
+    private static Set<String> set(String... items) { return new TreeSet<>(Arrays.asList(items)); }
+
+    /** Mods with none of the layout folders, as GameBanana has them: loose game files and code patches under other names. */
+    private static void looseMods(File base) throws Exception {
+        // SNES Rainbow Road HD (GameBanana mod 345615): one track file and nothing else
+        File road = new File(base, "snes_rainbow_road_hd");
+        file(road, "Gsfc_RainbowRoad.szs", "t");
+        ModLayout.Result r = detect(road, US, PRODUCT.get(US), ROMFS);
+        check(r.layers.size() == 1 && files(r.layers.get(0)).equals(set("romfs/Course/Gsfc_RainbowRoad.szs")), "loose track " + files(r.layers.get(0)));
+        check(r.notes.toString().contains("Course/Gsfc_RainbowRoad.szs"), "where it went is said: " + r.notes);
+        // without the game's files nothing is guessed, and the refusal says what is there
+        check(detect(road, US) == null, "a loose file with no game to look in is no mod");
+        ImportPlan.Entry entry = new ImportPlan.Entry(road.getPath(), road.getName(), true, -1);
+        String why = ModLayout.refusal(new FolderSource(), entry, "archive", US, false);
+        check(why.contains("Gsfc_RainbowRoad.szs") && why.contains("set up"), why);
+        check(ModLayout.refusal(new FolderSource(), entry, "archive", US, true).contains("could be placed"), "a set-up game");
+
+        // the game's folders without a romfs folder above them, a wrapper, a new file among them, notes and macOS files
+        File bare = new File(base, "bare");
+        file(bare, "Sprites v2/map/unit/a.ctpk.lz", "a"); file(bare, "Sprites v2/map/unit/new.ctpk.lz", "n");
+        file(bare, "Sprites v2/GameData/GameData.bin.lz", "g"); file(bare, "Sprites v2/GameData/extra.bin.lz", "e");
+        file(bare, "Sprites v2/README.txt", "r"); file(bare, "__MACOSX/._x", "x");
+        r = detect(bare, US, PRODUCT.get(US), ROMFS);
+        check(files(r.layers.get(0)).equals(set("romfs/map/unit/a.ctpk.lz", "romfs/map/unit/new.ctpk.lz", "romfs/GameData/GameData.bin.lz", "romfs/GameData/extra.bin.lz")),
+                "bare folders " + files(r.layers.get(0)));
+        check(r.notes.toString().contains("README.txt") && !r.notes.toString().contains("__MACOSX"), r.notes.toString());
+        // only new files, two of the game's folders deep
+        File added = new File(base, "added");
+        file(added, "map/unit/new.ctpk.lz", "n");
+        check(files(detect(added, US, PRODUCT.get(US), ROMFS).layers.get(0)).equals(set("romfs/map/unit/new.ctpk.lz")), "new files");
+        // a folder of the mod's own, not the game's: the file is found by its name
+        File own = new File(base, "own");
+        file(own, "yoshi3dland/mario.szs", "m");
+        check(files(detect(own, US, PRODUCT.get(US), ROMFS).layers.get(0)).equals(set("romfs/ObjectData/Mario.szs")), "by name, in the game's spelling");
+
+        // a name the game has twice, and two files for one place, are not guessed
+        File banner = new File(base, "banner");
+        file(banner, "banner.bnr", "b");
+        refused(banner, US, "could be any of 2 files");
+        File versions = new File(base, "versions");
+        file(versions, "Red/Gsfc_RainbowRoad.szs", "r"); file(versions, "Blue/Gsfc_RainbowRoad.szs", "b");
+        refused(versions, US, "versions to choose from");
+        // a save and a bare archive number name no place
+        File save = new File(base, "save");
+        file(save, "main", "s"); file(save, "8", "g"); file(save, "Custom.chpack", "c");
+        check(detect(save, US, PRODUCT.get(US), ROMFS) == null, "a save and a character pack are no mod");
+        // another game's title folder is left out
+        File elsewhere = new File(base, "elsewhere");
+        file(elsewhere, EU + "/Gsfc_RainbowRoad.szs", "r");
+        check(detect(elsewhere, US, PRODUCT.get(US), ROMFS) == null, "another game's folder");
+
+        // a texture pack with a file the game also has stays a texture pack
+        File textures = new File(base, "hd");
+        file(textures, "HD/tex1_64x64_0123456789ABCDEF_1.png", "p"); file(textures, "Common.szs", "s");
+        check(detect(textures, US, PRODUCT.get(US), ROMFS) == null, "a texture pack is not a loose mod");
+
+        // Continuous Player Phase Music (GameBanana mod 732496): two versions of one patch, never both on
+        File music = new File(base, "continuous_player_music");
+        file(music, "Continuous_Player_Music With Combat.ips", "c"); file(music, "Continuous_Player_Music.ips", "p");
+        r = detect(music, US);
+        check(r.layers.size() == 2 && r.layers.get(0).choice && r.layers.get(1).choice, "two choices: " + names(r));
+        check(files(layer(r, "Continuous_Player_Music")).equals(set("ips/Continuous_Player_Music.ips")) && layer(r, "Continuous_Player_Music").changesCode(), "a choice's patch");
+        check(r.notes.toString().contains("switched off"), r.notes.toString());
+        // one patch is the mod
+        File one = new File(base, "one_patch");
+        file(one, "60fps/fps.ips", "f");
+        r = detect(one, US);
+        check(r.layers.size() == 1 && !r.layers.get(0).choice && files(r.layers.get(0)).equals(set("ips/fps.ips")), "one patch " + names(r));
+        // what comes with a patch and can't be placed is named, with a set-up game or without
+        File extra = new File(base, "extra");
+        file(extra, "fps.ips", "f"); file(extra, "unknown.szs", "u");
+        check(detect(extra, US).notes.toString().contains("unknown.szs"), "left out, game not set up");
+        check(detect(extra, US, PRODUCT.get(US), ROMFS).notes.toString().contains("unknown.szs"), "left out, no such file");
+        // the same name in two folders
+        File twice = new File(base, "twice");
+        file(twice, "Easy/fix.ips", "e"); file(twice, "Hard/fix.ips", "h");
+        r = detect(twice, US);
+        check(names(r).equals("[Easy fix, Hard fix]") || names(r).equals("[Hard fix, Easy fix]"), names(r));
+        // patches named by region follow the region rule
+        File regions = new File(base, "regions");
+        file(regions, "patch/NA.ips", "na"); file(regions, "patch/EU.ips", "eu");
+        r = detect(regions, EU);
+        check(r.layers.size() == 1 && files(r.layers.get(0)).equals(set("code/code.ips")) && r.layers.get(0).files.get(0).source.name.equals("EU.ips"), "the EU patch");
+        File japan = new File(base, "japan");
+        file(japan, "JP.ips", "jp");
+        refused(japan, US, "(NA)");
     }
 
     private static Set<String> files(ModLayout.Layer layer) {
@@ -363,6 +465,7 @@ public final class ModLayoutCheck {
             System.out.println("the unpacked V.O.W. Edition folder is one layer of 5202 files");
         }
 
+        looseMods(base);
         copyBudget(base);
         stageDirtyLayers(base);
         movieReplacement(base);

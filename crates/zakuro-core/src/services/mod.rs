@@ -250,6 +250,36 @@ pub(crate) mod tests {
         assert_eq!(is_registered(&mut system, 0x402), 0);
     }
 
+    /// cancelling the library applet a title prepared closes it and wakes
+    /// the title, which waits for that, Bravely Second as its menu closes.
+    /// with none there, cancelling fails.
+    #[test]
+    fn cancelling_a_library_applet_closes_it() {
+        let (mut system, buffer) = system_with_thread();
+        let request = |system: &mut System, command: u16, argument: u32| {
+            buffer.set(&mut system.memory, 0, Header::new(command, 1, 0).0);
+            buffer.set(&mut system.memory, 1, argument);
+            handle_request(system, Target::service("APT:A".into(), 0));
+            (buffer.get(&mut system.memory, 1), buffer.get(&mut system.memory, 2))
+        };
+        // PreloadLibraryApplet(software keyboard)
+        request(&mut system, 0x0016, 0x401);
+        assert_eq!(request(&mut system, 0x0009, 0x400), (0, 1));
+
+        // CancelLibraryApplet(not exiting)
+        assert_eq!(request(&mut system, 0x003B, 0).0, 0);
+        let parameter = system.services.apt.parameter.clone().expect("a wake-up");
+        assert_eq!((parameter.sender, parameter.destination), (0x401, 0x300));
+        assert_eq!(parameter.signal, crate::services::apt::SIGNAL_WAKEUP_BY_EXIT);
+        assert_eq!(request(&mut system, 0x0009, 0x400), (0, 0));
+        assert_eq!(request(&mut system, 0x0009, 0x401), (0, 0));
+
+        system.services.apt.parameter = None;
+        assert_eq!(request(&mut system, 0x003B, 0).0, 0xC8A0_CC04);
+        assert!(system.services.apt.parameter.is_none());
+        assert!(system.services.unimplemented.is_empty());
+    }
+
     /// local wireless has to fail the way it does with wireless switched
     /// off, the one failure every title is written to cope with.
     #[test]

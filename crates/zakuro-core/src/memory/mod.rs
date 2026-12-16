@@ -2,6 +2,7 @@
 
 pub mod config;
 pub mod physical;
+mod views;
 
 use std::collections::BTreeMap;
 
@@ -10,6 +11,9 @@ use zakuro_common::VAddr;
 use zakuro_cpu::Bus;
 
 pub use physical::{MemoryRegion, PhysicalBlock, PhysicalMemory};
+pub(crate) use views::{running, Bytes, Sandbox};
+
+use views::Kind;
 
 bitflags::bitflags! {
     /// page permissions as svcQueryMemory reports them.
@@ -113,6 +117,10 @@ pub struct Memory {
     watched: zakuro_common::hash::IntMap<u32, u64>,
     /// the watches so far.
     watches: u64,
+
+    /// the views recompiled code reads and writes through, mirroring the
+    /// CPU's tables, once it runs, see views.
+    views: Option<Box<views::Views>>,
 }
 
 /// what the CPU's writes wrote over, byte by byte.
@@ -153,7 +161,8 @@ pub struct GpuSync {
 // SAFETY: the pointers in the page tables all point into allocations owned by
 // phys, which lives in the same struct and whose buffers are never
 // reallocated. Nothing hands them out. the GPU sync's is only followed while
-// the system that set it runs the CPU.
+// the system that set it runs the CPU. the views are only reached by the code
+// running on this memory, in the thread running it.
 unsafe impl Send for Memory {}
 
 /// what a saved state keeps of the memory map, the memory's bytes apart.
@@ -196,6 +205,8 @@ impl Memory {
         self.watched.clear();
         self.gpu_sync = None;
         self.faults.clear();
+        // made again from the tables the next time code runs
+        self.views = None;
         for (page, read, write) in state.pages {
             let page = page as usize;
             if page >= PAGE_TABLE_ENTRIES {
@@ -235,6 +246,7 @@ impl Memory {
             spare_log: None,
             watched: zakuro_common::hash::IntMap::default(),
             watches: 0,
+            views: None,
         }
     }
 
@@ -249,8 +261,8 @@ impl Memory {
         for page in physical_pages(paddr, len) {
             if let std::collections::hash_map::Entry::Vacant(entry) = self.watched.entry(page) {
                 entry.insert(watch);
-                for vaddr in aliases(&self.mappings, page) {
-                    self.cpu_write_table[(vaddr >> PAGE_BITS) as usize] = std::ptr::null_mut();
+                for index in alias_pages(&self.mappings, page) {
+                    self.set_cpu_pages(Kind::Write, index, index + 1, false);
                 }
             }
         }
@@ -271,10 +283,9 @@ impl Memory {
         }
         for page in physical_pages(paddr, len) {
             if self.watched.remove(&page).is_some() {
-                for vaddr in aliases(&self.mappings, page) {
-                    let index = (vaddr >> PAGE_BITS) as usize;
+                for index in alias_pages(&self.mappings, page) {
                     if !guarded_page(&self.write_guards, index) {
-                        self.cpu_write_table[index] = self.write_table[index];
+                        self.set_cpu_pages(Kind::Write, index, index + 1, true);
                     }
                 }
             }
@@ -356,11 +367,6 @@ impl Memory {
         self.write_log.as_ref().is_some_and(|log| !log.old.is_empty())
     }
 
-    /// what the CPU wrote over at addr since the log started, if it did.
-    pub(crate) fn logged_old_at(&self, addr: VAddr) -> Option<u8> {
-        self.write_log.as_ref().and_then(|log| log.old.get(&addr).copied())
-    }
-
     /// accesses to unmapped pages so far.
     pub(crate) fn faulted(&self) -> u64 {
         self.faulted
@@ -434,6 +440,9 @@ impl Memory {
             }
         }
 
+        let first = (vaddr >> PAGE_BITS) as usize;
+        self.place(first, first + (size >> PAGE_BITS) as usize);
+
         self.mappings.insert(
             vaddr,
             Mapping {
@@ -479,6 +488,8 @@ impl Memory {
             self.cpu_read_table[index] = std::ptr::null_mut();
             self.cpu_write_table[index] = std::ptr::null_mut();
         }
+        let first = (vaddr >> PAGE_BITS) as usize;
+        self.place(first, first + (size >> PAGE_BITS) as usize);
         // a mapping the range covers only part of keeps the rest, at the
         // pages behind it, so freeing them later frees the right ones
         let end = vaddr as u64 + size as u64;
@@ -732,7 +743,7 @@ impl Memory {
 
     /// the read and write page tables, a host pointer per 4 KiB page or
     /// null, for code that reads memory without going through the bus.
-    /// the CPU's tables, for recompiled code.
+    /// the CPU's tables, for recompiled code compiled with page tables.
     pub fn page_tables(&self) -> (*const *mut u8, *const *mut u8) {
         (self.cpu_read_table.as_ptr(), self.cpu_write_table.as_ptr())
     }
@@ -743,7 +754,9 @@ impl Memory {
     /// to draw its lens flare. the rest of a page the range shares is read
     /// the slow way while it is guarded, without asking.
     pub fn guard_cpu_reads(&mut self, vaddr: VAddr, len: u32) {
-        add_guard(&mut self.guards, &mut self.cpu_read_table, vaddr, len);
+        if let Some(pages) = add_guard(&mut self.guards, vaddr, len) {
+            self.set_cpu_pages(Kind::Read, pages.start, pages.end, false);
+        }
     }
 
     /// the host GPU drew over a range, which guest memory gets only when
@@ -752,7 +765,9 @@ impl Memory {
     /// something else where a buffer it is done with was, Tomodachi Life its
     /// objects, which the drawing written back later would have broken.
     pub fn guard_cpu_writes(&mut self, vaddr: VAddr, len: u32) {
-        add_guard(&mut self.write_guards, &mut self.cpu_write_table, vaddr, len);
+        if let Some(pages) = add_guard(&mut self.write_guards, vaddr, len) {
+            self.set_cpu_pages(Kind::Write, pages.start, pages.end, false);
+        }
     }
 
     /// how the CPU's reads of what the GPU drew come down from now on.
@@ -802,7 +817,7 @@ impl Memory {
             unsafe { (sync.sync)(sync.gpu, sync.linear_base, self, from, to - from) };
             for index in (from >> PAGE_BITS) as usize..=((to - 1) >> PAGE_BITS) as usize {
                 if !guarded_page(&self.guards, index) {
-                    self.cpu_read_table[index] = self.read_table[index];
+                    self.set_cpu_pages(Kind::Read, index, index + 1, true);
                 }
             }
         }
@@ -836,7 +851,7 @@ impl Memory {
             unsafe { (sync.sync_write)(sync.gpu, sync.linear_base, self, from, to - from) };
             for index in (from >> PAGE_BITS) as usize..=((to - 1) >> PAGE_BITS) as usize {
                 if !guarded_page(&self.write_guards, index) && !self.watched_page(index) {
-                    self.cpu_write_table[index] = self.write_table[index];
+                    self.set_cpu_pages(Kind::Write, index, index + 1, true);
                 }
             }
         }
@@ -892,13 +907,13 @@ impl Memory {
 // ---------------------------------------------------------------------------
 
 /// adds a range to those guarded, one range of the ones it overlaps, and
-/// takes the pages it covers out of the table the CPU goes through. buffers
+/// gives the pages it covers, for the CPU's table to hold back. buffers
 /// packed end to end stay apart, an access to one does not have the other
 /// written back.
-fn add_guard(guards: &mut BTreeMap<VAddr, VAddr>, table: &mut [*mut u8], vaddr: VAddr, len: u32) {
+fn add_guard(guards: &mut BTreeMap<VAddr, VAddr>, vaddr: VAddr, len: u32) -> Option<std::ops::Range<usize>> {
     let (mut start, mut end) = (vaddr, vaddr.saturating_add(len));
     if start >= end {
-        return;
+        return None;
     }
     let joined: Vec<(VAddr, VAddr)> =
         guards.range(..end).rev().take_while(|(_, &to)| to > start).map(|(&from, &to)| (from, to)).collect();
@@ -907,8 +922,7 @@ fn add_guard(guards: &mut BTreeMap<VAddr, VAddr>, table: &mut [*mut u8], vaddr: 
         (start, end) = (start.min(from), end.max(to));
     }
     guards.insert(start, end);
-    let pages = (vaddr >> PAGE_BITS) as usize..=((vaddr.saturating_add(len - 1)) >> PAGE_BITS) as usize;
-    table[pages].fill(std::ptr::null_mut());
+    Some((vaddr >> PAGE_BITS) as usize..((vaddr.saturating_add(len - 1)) >> PAGE_BITS) as usize + 1)
 }
 
 /// the numbers of the physical pages a range covers.
@@ -923,6 +937,11 @@ fn aliases(mappings: &BTreeMap<VAddr, Mapping>, page: u32) -> impl Iterator<Item
         .values()
         .filter(move |mapping| paddr.wrapping_sub(mapping.paddr) < mapping.size)
         .map(move |mapping| mapping.base + (paddr - mapping.paddr))
+}
+
+/// the pages of every virtual address of a physical page.
+fn alias_pages(mappings: &BTreeMap<VAddr, Mapping>, page: u32) -> Vec<usize> {
+    aliases(mappings, page).map(|vaddr| (vaddr >> PAGE_BITS) as usize).collect()
 }
 
 /// whether any of a page is still guarded.

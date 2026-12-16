@@ -1073,6 +1073,7 @@ impl System {
     fn end_frame(&mut self) {
         self.idle_interrupted(false);
         self.frames += 1;
+        self.memory.frame_ended();
         if self.frames.is_multiple_of(hints::SAVE_EVERY) {
             if let Some(hints) = &mut self.hints {
                 hints.save();
@@ -2240,30 +2241,16 @@ mod tests {
     /// the waits and releases the code below answered itself.
     static HELD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-    /// the word at address, where the page tables reach it directly, as
+    /// the word at address, through the context's read view, as
     /// recomp_held_at reads it.
     unsafe fn word_at(ctx: *mut recomp_abi::Context, address: u32) -> Option<u32> {
-        unsafe {
-            let page = *(*ctx).read_pages.add(address as usize >> 12);
-            let offset = (address & 0xFFF) as usize;
-            (!page.is_null() && offset <= 0xFFC).then(|| u32::from_le_bytes(std::array::from_fn(|i| *page.add(offset + i))))
-        }
+        unsafe { Some((*ctx).read_view.add(address as usize).cast::<u32>().read_unaligned()) }
     }
 
-    /// writes the word at address as code does, through the page the
-    /// context has for it or the host's callback.
+    /// writes the word at address as code does, through the context's
+    /// write view.
     unsafe fn set_word(ctx: *mut recomp_abi::Context, address: u32, value: u32) {
-        unsafe {
-            let page = *(*ctx).write_pages.add(address as usize >> 12);
-            let offset = (address & 0xFFF) as usize;
-            if !page.is_null() && offset <= 0xFFC {
-                for (i, byte) in value.to_le_bytes().into_iter().enumerate() {
-                    *page.add(offset + i) = byte;
-                }
-            } else {
-                ((*(*ctx).host).write32)(ctx, address, value);
-            }
-        }
+        unsafe { (*ctx).write_view.add(address as usize).cast::<u32>().write_unaligned(value) }
     }
 
     /// the flags of a - b, as cmp and subs set them, and whether a < b

@@ -3128,15 +3128,18 @@ dependencies = [
 [[package]]
 name = "recomp-abi"
 version = "0.1.0"
-source = "git+https://github.com/teton-dev/3dsrecomp?rev=e5d98af23f72bcfe878ea0941ac81a57d32a8d1c#e5d98af23f72bcfe878ea0941ac81a57d32a8d1c"
+source = "git+https://github.com/teton-dev/3dsrecomp?rev=a131b19cbd982fa5ced85a6aba4f3fbcdf6d6dde#a131b19cbd982fa5ced85a6aba4f3fbcdf6d6dde"
 dependencies = [
+ "libc",
  "libloading",
+ "log",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "recomp3ds"
 version = "0.1.0"
-source = "git+https://github.com/teton-dev/3dsrecomp?rev=e5d98af23f72bcfe878ea0941ac81a57d32a8d1c#e5d98af23f72bcfe878ea0941ac81a57d32a8d1c"
+source = "git+https://github.com/teton-dev/3dsrecomp?rev=a131b19cbd982fa5ced85a6aba4f3fbcdf6d6dde#a131b19cbd982fa5ced85a6aba4f3fbcdf6d6dde"
 dependencies = [
  "libc",
  "recomp-abi",
@@ -4732,6 +4735,7 @@ dependencies = [
  "png",
  "raw-window-handle",
  "rayon",
+ "recomp-abi",
  "recomp3ds",
  "serde",
  "serde_json",

@@ -2,9 +2,13 @@
 use std::path::PathBuf;
 
 fn run() -> Result<(), String> {
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let mut args: Vec<_> = std::env::args_os().skip(1).collect();
+    // a device that can't map memory in 4 KiB pages, as Android's 16 KiB page mode can't, needs code that
+    // reaches memory through page tables
+    let page_tables = args.iter().position(|arg| arg == "--page-tables").map(|at| args.remove(at)).is_some();
+    let memory = if page_tables { recomp_abi::Memory::PageTables } else { recomp_abi::Memory::Views };
     if args.len() != 3 && args.len() != 4 {
-        return Err("usage: zakuro-build-title <decrypted-rom> <new-output-directory> <ndk-directory> [data-directory holding mods/<title id>]".into());
+        return Err("usage: zakuro-build-title [--page-tables, for devices with 16 KiB pages] <decrypted-rom> <new-output-directory> <ndk-directory> [data-directory holding mods/<title id>]".into());
     }
     let rom = PathBuf::from(&args[0]).canonicalize().map_err(|error| format!("Cannot read ROM: {error}"))?;
     let out = PathBuf::from(&args[1]);
@@ -40,8 +44,8 @@ fn run() -> Result<(), String> {
         None => (None, None),
     };
     let mods = recomp3ds::Mods { code: mod_code.as_deref(), exheader: mod_exheader.as_deref(), romfs: None };
-    let options = recomp3ds::build::Options { dir: Some(&work), compiler: Some(compiler), mods, ..Default::default() };
-    println!("Building Android ARM64 code for Zakuro ABI {}. ROM, textures and saves are not copied or changed.", recomp_abi::ABI);
+    let options = recomp3ds::build::Options { dir: Some(&work), compiler: Some(compiler), mods, memory: Some(memory), ..Default::default() };
+    println!("Building Android ARM64 code for Zakuro ABI {}, reaching memory through {memory:?}. ROM, textures and saves are not copied or changed.", recomp_abi::ABI);
     let library = recomp3ds::build::build(&rom, &options, &|event| match event {
         recomp3ds::build::Event::Compiled { done, total } => {
             if done % 10 == 0 || done == total { println!("Compiled {done}/{total}"); }

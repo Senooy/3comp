@@ -282,6 +282,21 @@ impl RomFs {
         self.base + self.header.file_data_offset as u64 + file.data_offset
     }
 
+    /// the path of every file, as lookup and a mod's romfs folder spell them,
+    /// without the nameless directory some images keep everything in.
+    pub fn file_paths(&self) -> Result<Vec<String>, FsError> {
+        let mut out = Vec::new();
+        let mut pending = vec![(String::new(), self.root()?)];
+        while let Some((prefix, dir)) = pending.pop() {
+            out.extend(self.files(&dir).into_iter().map(|(_, file)| format!("{prefix}{}", file.name)));
+            for (_, child) in self.subdirs(&dir) {
+                let path = if child.name.is_empty() { prefix.clone() } else { format!("{prefix}{}/", child.name) };
+                pending.push((path, child));
+            }
+        }
+        Ok(out)
+    }
+
     /// the files of this name in any folder, whatever its case.
     pub fn files_named(&self, name: &str) -> Vec<FileEntry> {
         let mut found = Vec::new();
@@ -447,6 +462,14 @@ mod tests {
         patch(&mut image, FILES, top, 0x10, u32::MAX);
         patch(&mut image, FILES, top, 0x14, u32::MAX);
         assert!(problem(&image).contains("past any image"));
+    }
+
+    #[test]
+    fn every_file_is_listed_by_its_path() {
+        let files = ["top.bin", "Course/Gsfc_RainbowRoad.szs", "a/0/1"].map(|path| BuildFile { path: path.to_owned(), data: vec![0] });
+        let mut paths = RomFs::parse_level3(&assemble(&files, false), 0).unwrap().file_paths().unwrap();
+        paths.sort();
+        assert_eq!(paths, ["Course/Gsfc_RainbowRoad.szs", "a/0/1", "top.bin"]);
     }
 
     #[test]

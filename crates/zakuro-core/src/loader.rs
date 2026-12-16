@@ -173,6 +173,20 @@ pub fn load(path: impl AsRef<std::path::Path>, mut config: Config) -> Result<Sys
         app_bytes / (1024 * 1024)
     );
 
+    // code reaching memory through views (memory::views) can't run on a system
+    // of bigger pages, which can't make them: it runs code compiled with page
+    // tables, and else the interpreter, even where native code is required
+    let views = recomp_abi::view::supported();
+    let mut without_views = false;
+    let mut needs_views = |library: &crate::recompiled::Library| {
+        let Err(error) = &views else { return false };
+        if library.memory() != recomp_abi::Memory::Views {
+            return false;
+        }
+        log::warn!("the recompiled code reaches memory through views, which this system can't make ({error}); build it again here, which compiles it with page tables. Interpreting everything.");
+        without_views = true;
+        true
+    };
     if let Some(linked) = &system.config.linked {
         if linked.program_id() != title.program_id() {
             log::warn!(
@@ -182,6 +196,7 @@ pub fn load(path: impl AsRef<std::path::Path>, mut config: Config) -> Result<Sys
             );
         } else {
             match crate::recompiled::Library::linked(linked) {
+                Ok(library) if needs_views(&library) => {}
                 // code a mod or the update changed would go on running as it
                 // was recompiled, and crash where the update moved things
                 Ok(library) if (modded || updated) && !library.checks_itself() => log::warn!(
@@ -204,6 +219,7 @@ pub fn load(path: impl AsRef<std::path::Path>, mut config: Config) -> Result<Sys
     } else if let Some(path) = system.config.recompiled.clone().or_else(|| installed(&system, &title)) {
         let path = if path.is_dir() { path.join(recomp_abi::library_name(title.program_id())) } else { path };
         match crate::recompiled::Library::open(&path) {
+            Ok(library) if needs_views(&library) => {}
             // code a mod or the update changed would go on running as it was
             // recompiled. a library that can't tell is older than recompiling
             // with the update, it was made from the game without it
@@ -229,14 +245,14 @@ pub fn load(path: impl AsRef<std::path::Path>, mut config: Config) -> Result<Sys
             }
             Err(error) => {
                 if system.config.require_recompiled {
-                    return Err(LoadError::NativeLibrary(format!("{error}. Use an Android library built for this Zakuro (ABI 5, or 4); Pocket Native ABI 5 fast-memory libraries need rebuilding for this runtime.")));
+                    return Err(LoadError::NativeLibrary(format!("{error}. Use an Android library built for this Zakuro (ABI {}).", recomp_abi::ABI)));
                 }
                 log::warn!("could not load {}, {error}, interpreting everything", path.display());
             }
         }
     }
 
-    if system.config.require_recompiled && system.recompiled.is_none() {
+    if system.config.require_recompiled && system.recompiled.is_none() && !without_views {
         return Err(LoadError::NativeLibrary("No compatible native library was supplied. Select this game's Android title.so or explicitly choose interpreter mode in Performance settings.".into()));
     }
     let mut on_gpu = false;
@@ -655,7 +671,7 @@ mod tests {
         match load(&rom, config) {
             Err(LoadError::NativeLibrary(reason)) => {
                 assert!(reason.contains("Android library"), "{reason}");
-                assert!(reason.contains("ABI 5"), "{reason}");
+                assert!(reason.contains(&format!("ABI {}", recomp_abi::ABI)), "{reason}");
             }
             _ => panic!("required native code must fail with an actionable error"),
         }

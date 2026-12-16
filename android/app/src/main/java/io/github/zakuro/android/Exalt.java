@@ -336,7 +336,7 @@ final class Exalt {
     /** What a picked folder or ZIP turned out to be: a mod, imported already (done), or a texture pack still to add. */
     static final class Picked implements java.io.Closeable {
         String done; GameImport.TextureImport pack; java.io.Closeable source;
-        /** with modsOnly: this is no mod but a texture pack or HD movies, which need the game installed first */
+        /** with modsOnly: this is a texture pack, HD movies or loose mod files, which need the game installed first */
         boolean later;
         @Override public void close() { try { if (source != null) source.close(); } catch (IOException ignored) { } }
     }
@@ -607,14 +607,22 @@ final class Exalt {
             String own = root.name.toLowerCase(Locale.ROOT);
             boolean layout = own.equals("mods") || own.equals("luma") || own.equals("titles") || own.equals("load") || own.equals("romfs") || own.equals("romfs_ext");
             String packName = safeName(layout && archiveName != null && !archiveName.isEmpty() ? archiveName : root.name);
-            ModLayout.Result mod = ModLayout.detect(source, root, packName, GameKey.programId(id), productCode(c, id));
+            File rom = installedRom(c, id);
+            boolean[] needsGame = {false};
+            ModLayout.Result mod = ModLayout.detect(source, root, packName, GameKey.programId(id), productCode(c, id), () -> {
+                needsGame[0] = rom == null;
+                return rom == null ? null : GameRomfs.paths(rom);
+            });
+            // loose files are placed by the game's own: setup adds them once the game is installed
+            if (modsOnly && needsGame[0]) { picked.later = true; picked.close(); return picked; }
             if (mod == null) {
                 // a texture pack may come as ZIPs inside the picked archive or folder (Fates' combined HD pack)
                 NestedZipSource pack = new NestedZipSource(source, GameImport.zipTemp(c, archiveName == null));
                 java.io.Closeable outer = picked.source;
                 picked.source = () -> { try { pack.close(); } finally { if (outer != null) outer.close(); } };
                 ImportPlan.Entry packRoot = NestedZipSource.wrap(root);
-                if (!hasPng(pack, packRoot, 6)) throw new IOException("This " + (archiveName != null ? "archive" : "folder") + " holds neither a mod (romfs, ips or modpacks folders, or a code patch) nor PNG pictures (a texture pack).");
+                if (!hasPng(pack, packRoot, 6))
+                    throw new IOException(ModLayout.refusal(source, root, archiveName != null ? "archive" : "folder", GameKey.programId(id), rom != null));
                 if (modsOnly) { picked.later = true; picked.close(); return picked; }
                 picked.pack = GameImport.inspectTextures(c, id, pack, packRoot.id);
                 return picked;
@@ -623,6 +631,13 @@ final class Exalt {
             picked.close();
             return picked;
         } catch (Exception e) { picked.close(); throw e; }
+    }
+
+    /** The installed game's dump, or null while the game is not set up. */
+    private static File installedRom(Context c, String id) {
+        File version = EmblemGames.version(c, id);
+        File rom = version == null ? null : new File(version, "game/game.3ds");
+        return rom != null && rom.isFile() ? rom : null;
     }
 
     private static boolean isSevenZip(Context c, Uri uri) throws IOException {
@@ -644,6 +659,7 @@ final class Exalt {
         Set<String> used = new HashSet<>();
         List<Copy> copies = new ArrayList<>();
         long[] done;
+        Set<String> choices = new HashSet<>();
         boolean code = false;
         try {
             for (ModLayout.Layer layer : mod.layers) {
@@ -652,6 +668,7 @@ final class Exalt {
                 for (ModLayout.Item item : layer.files) copies.add(new Copy(item.source, new File(new File(stage, name), item.destination)));
                 code |= layer.changesCode();
                 names.add(name);
+                if (layer.choice) choices.add(name);
             }
             done = copyAll(source, copies, stage, progress);
             if (done[1] == 0) throw new IOException("The mod's folders are empty.");
@@ -661,7 +678,7 @@ final class Exalt {
                     File target = new File(home, name);
                     GameImport.remove(target);
                     Files.move(new File(stage, name).toPath(), target.toPath());
-                    setOn(c, id, name, true);
+                    setOn(c, id, name, !choices.contains(name));
                 }
             }
         } finally { GameImport.remove(stage); }

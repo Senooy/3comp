@@ -40,7 +40,7 @@ final class NativeFixture {
         out.writeInt((int)crc.getValue());
     }
     static byte[] visibility(int visibility) {
-        byte[] bytes = elf(4, false);
+        byte[] bytes = elf(NativeLibrary.ABI, false);
         for (int i = 1; i <= 5; i++) bytes[SYMBOLS + i * 24 + 5] = (byte)visibility;
         return bytes;
     }

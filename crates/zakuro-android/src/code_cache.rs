@@ -17,7 +17,7 @@ use sha2::{Digest, Sha256};
 
 /// The 3dsrecomp revision zakuro-android's Cargo.toml pins (a test checks they agree): it decides the
 /// generated C and the compiler flags 3dsrecomp adds, so it is part of every key and identity.
-pub(crate) const RECOMP_REV: &str = "e5d98af23f72bcfe878ea0941ac81a57d32a8d1c";
+pub(crate) const RECOMP_REV: &str = "a131b19cbd982fa5ced85a6aba4f3fbcdf6d6dde";
 
 /// What a kept object is named with, before ".o": its key, 64 hex digits.
 const OBJECT_EXTENSION: &str = "o";
@@ -42,10 +42,12 @@ pub(crate) fn override_sources(program_id: u64, update: Option<u16>) -> Result<V
 }
 
 /// What this app compiles into the title, as hex: the 3dsrecomp revision and the overrides (names and
-/// text), and the update it is built with as (title ID, version), if any. A title.so built by another
-/// app version with other overrides, or with another update or none, has another identity. A build
-/// without an update has the identity it had before updates could be installed.
-pub(crate) fn identity(overrides: &[(&str, String)], update: Option<(u64, u16)>) -> String {
+/// text), the update it is built with as (title ID, version), if any, and whether the code reaches
+/// memory through page tables, which a device that can't make views needs. A title.so built by another
+/// app version with other overrides, with another update or none, or for the other way of reaching
+/// memory has another identity, so a device whose pages changed size builds it again. A build without
+/// an update, reaching memory through views, has the identity it had before either could differ.
+pub(crate) fn identity(overrides: &[(&str, String)], update: Option<(u64, u16)>, memory: recomp_abi::Memory) -> String {
     let mut hash = Sha256::new();
     field(&mut hash, RECOMP_REV.as_bytes());
     for (name, text) in overrides {
@@ -57,6 +59,10 @@ pub(crate) fn identity(overrides: &[(&str, String)], update: Option<(u64, u16)>)
         let mut bytes = title_id.to_le_bytes().to_vec();
         bytes.extend_from_slice(&version.to_le_bytes());
         field(&mut hash, &bytes);
+    }
+    // a field of another length than the update's, so the two can't be taken for each other
+    if memory == recomp_abi::Memory::PageTables {
+        field(&mut hash, b"page tables");
     }
     hex(&hash.finalize())
 }
@@ -372,24 +378,35 @@ mod tests {
 
     #[test]
     fn the_identity_follows_the_overrides_and_their_text() {
-        let a = identity(&[("native60.c", "int a;".to_owned())], None);
-        assert_eq!(a, identity(&[("native60.c", "int a;".to_owned())], None));
-        assert_ne!(a, identity(&[("native60.c", "int b;".to_owned())], None));
-        assert_ne!(a, identity(&[("other.c", "int a;".to_owned())], None));
-        assert_ne!(a, identity(&[], None));
+        let a = identity(&[("native60.c", "int a;".to_owned())], None, VIEWS);
+        assert_eq!(a, identity(&[("native60.c", "int a;".to_owned())], None, VIEWS));
+        assert_ne!(a, identity(&[("native60.c", "int b;".to_owned())], None, VIEWS));
+        assert_ne!(a, identity(&[("other.c", "int a;".to_owned())], None, VIEWS));
+        assert_ne!(a, identity(&[], None, VIEWS));
         // a title with no overrides still has one (the recompiler's)
-        assert_eq!(identity(&[], None).len(), 64);
+        assert_eq!(identity(&[], None, VIEWS).len(), 64);
+    }
+
+    const VIEWS: recomp_abi::Memory = recomp_abi::Memory::Views;
+
+    #[test]
+    fn the_identity_follows_the_memory() {
+        const UPDATE: u64 = 0x0004_000E_0011_C500;
+        let tables = recomp_abi::Memory::PageTables;
+        assert_ne!(identity(&[], None, VIEWS), identity(&[], None, tables));
+        assert_ne!(identity(&[], Some((UPDATE, 7280)), VIEWS), identity(&[], Some((UPDATE, 7280)), tables));
+        assert_eq!(identity(&[], None, tables), identity(&[], None, tables));
     }
 
     #[test]
     fn the_identity_follows_the_update() {
         const UPDATE: u64 = 0x0004_000E_0011_C500;
-        let none = identity(&[], None);
-        let v7280 = identity(&[], Some((UPDATE, 7280)));
+        let none = identity(&[], None, VIEWS);
+        let v7280 = identity(&[], Some((UPDATE, 7280)), VIEWS);
         assert_ne!(none, v7280);
-        assert_eq!(v7280, identity(&[], Some((UPDATE, 7280))));
-        assert_ne!(v7280, identity(&[], Some((UPDATE, 6256))));
-        assert_ne!(v7280, identity(&[], Some((0x0004_000E_0011_C400, 7280))));
+        assert_eq!(v7280, identity(&[], Some((UPDATE, 7280)), VIEWS));
+        assert_ne!(v7280, identity(&[], Some((UPDATE, 6256)), VIEWS));
+        assert_ne!(v7280, identity(&[], Some((0x0004_000E_0011_C400, 7280)), VIEWS));
     }
 
     #[test]
