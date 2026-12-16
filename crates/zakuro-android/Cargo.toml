@@ -45,7 +45,7 @@ ndk = { version = "0.9", features = ["audio", "media", "rwh_06", "api-level-28"]
 ndk-sys = "0.6"
 raw-window-handle = "0.6"
 zakuro-common = { path = "../zakuro-common" }
-zakuro-core = { path = "../zakuro-core" }
+zakuro-core = { path = "../zakuro-core", features = ["gles"] }
 zakuro-gpu = { path = "../zakuro-gpu", features = ["vulkan"] }
 # ExaltDS's setup: the mod layers and the game code, built on the device
 exalt-mods = { path = "../exalt-mods" }

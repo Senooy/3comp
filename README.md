@@ -36,12 +36,13 @@ The Fire Emblem games and Pokémon X, Y, Omega Ruby and Alpha Sapphire have had 
 | Fire Emblem Fates: V.O.W. Edition ⁴ | ROM hack | ✅ | – | – |
 | Pokémon X, Y | US | ✅ | ✅ | One-screen layout, No Outlines |
 | Pokémon Omega Ruby, Alpha Sapphire | US | ✅ | ✅ | One-screen layout, No Outlines |
-| Pokémon Sun | US | ✅ | ✅ | One-screen layout ¹, No Outlines, skip cutscenes |
-| Pokémon Moon | US | ✅ | ✅ | No Outlines, skip cutscenes |
-| Pokémon Ultra Sun | US | ✅ | ✅ | One-screen layout, No Outlines, skip cutscenes |
-| Pokémon Ultra Moon | US | ✅ | ✅ | One-screen layout ¹, No Outlines, skip cutscenes |
-| Pokémon X Legacy, Y Legacy ² | ROM hack | – | – | One-screen layout, No Outlines |
-| Pokémon Rutile Ruby, Star Sapphire ³ | ROM hack | ✅ | ✅ | One-screen layout, No Outlines |
+| Pokémon Sun | US | ✅ | ✅ | One-screen layout ¹, No Outlines, no ghosting above 1×, skip cutscenes |
+| Pokémon Moon | US | ✅ | ✅ | No Outlines, no ghosting above 1×, skip cutscenes |
+| Pokémon Ultra Sun | US | ✅ | ✅ | One-screen layout, No Outlines, no ghosting above 1×, skip cutscenes |
+| Pokémon Ultra Moon | US | ✅ | ✅ | One-screen layout ¹, No Outlines, no ghosting above 1×, skip cutscenes |
+| Pokémon X Legacy, Y Legacy ² | ROM hack | ✅ | ✅ | One-screen layout, No Outlines |
+| Pokémon Rutile Ruby, Ruthless Ruby, Star Sapphire ³ | ROM hack | ✅ | ✅ | One-screen layout, No Outlines |
+| Pokémon Supernova Sun, Penumbra Moon, Photonic Sun ⁵ | ROM hack | ✅ | ✅ | One-screen layout (Supernova Sun, Photonic Sun), No Outlines, no ghosting above 1×, skip cutscenes |
 | Super Smash Bros. for Nintendo 3DS | US | ✅ | – | – |
 | Kirby: Triple Deluxe | US | ✅ | – | – |
 | Kirby: Planet Robobot | US | ✅ | – | – |
@@ -54,8 +55,9 @@ The Fire Emblem games and Pokémon X, Y, Omega Ruby and Alpha Sapphire have had 
 - ² Patch your own cartridge with the hack's patcher.
 - ³ Add your Omega Ruby or Alpha Sapphire file, choose the ROM hack on setup's first page, and add the hack's own archive in the Extras step. It gets its own cart and saves beside the original game.
 - ⁴ Add your Fates: Special Edition file, choose the ROM hack on setup's first page, and add the hack's own archive in the Extras step. It gets its own cart and saves beside Fates. Leave New 3DS Mode off for it.
+- ⁵ Add your Ultra Sun or Ultra Moon file, choose the ROM hack on setup's first page, add the game's 1.2 update (the hack needs it), and add the hack's own archive in the Extras step (for Photonic Sun, the Standard or Rebalanced ZIP inside its download). It gets its own cart and saves beside the original game.
 
-These were also set up and started on a handheld, without enhancements of their own: New Super Mario Bros. 2, Mario Kart 7, Mario Tennis Open, Mario Golf: World Tour, Persona Q, Animal Crossing: New Leaf, Luigi's Mansion, and The Legend of Zelda: Ocarina of Time 3D and A Link Between Worlds.
+These were also set up and started on a handheld, without enhancements of their own: New Super Mario Bros. 2, Mario Kart 7, Mario Tennis Open, Mario Golf: World Tour, Persona Q, Dragon Quest VII: Fragments of the Forgotten Past, Animal Crossing: New Leaf, Luigi's Mansion, and The Legend of Zelda: Ocarina of Time 3D and A Link Between Worlds.
 
 The app also offers **60 FPS** codes from the community for Super Mario 3D Land, Majora's Mask 3D, Tomodachi Life and Shin Megami Tensei IV (US), and for Yo-kai Watch, Yo-kai Watch 2: Psychic Specters, Final Fantasy Explorers and Inazuma Eleven GO: Chrono Stones Thunderflash (European). They haven't been tested in 3comp and make the game, or parts of it, run too fast, so they are off until you turn them on.
 
@@ -117,7 +119,7 @@ The Fire Emblem games' anime cutscenes are 400×240 video on the 3DS. If you hav
 
 ## Clean, bright 3D
 
-The glow effect in Awakening and Shadows of Valentia adds a haze around bright areas, and at higher resolutions it gets heavier. The **No glow** option removes it, so characters and grass stay crisp without the scene going dull. In the Gen 6 and Gen 7 Pokémon games, **No Outlines** removes the black outlines around characters.
+The glow effect in Awakening and Shadows of Valentia adds a haze around bright areas, and at higher resolutions it gets heavier. The **No glow** option removes it, so characters and grass stay crisp without the scene going dull. In the Gen 6 and Gen 7 Pokémon games, **No Outlines** removes the black outlines around characters. The Gen 7 games (Sun, Moon, Ultra Sun, Ultra Moon and their ROM hacks) leave a glow (bloom) around bright areas that ghosts at higher resolutions; above 1× it is always removed, and a lighter bloom of the GPU's own keeps a little of their look.
 
 ![](docs/screenshots/exaltds-no-glow.jpg "The same scene with the original glow and with No glow")
 

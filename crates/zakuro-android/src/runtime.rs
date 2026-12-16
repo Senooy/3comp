@@ -7,7 +7,7 @@ use crate::{
     presentation::cpu_pixels,
     platform,
     sensors::Sensors,
-    settings::{Advanced, Binding, Layout, RightStick},
+    settings::{Advanced, Binding, ButtonMapping, Layout, RightStick},
 };
 use android_activity::{
     input::{Axis, InputEvent, KeyAction, MotionAction, MotionEvent, Pointer, Source},
@@ -40,6 +40,12 @@ static BONUS_BOX: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool:
 #[no_mangle]
 pub extern "C" fn zakuro_bonus_box() -> u32 {
     BONUS_BOX.load(std::sync::atomic::Ordering::Acquire) as u32
+}
+
+/// Lets Start skip Gen 7 cutscenes, or not: the override (oras-mods overrides-gen7-skip) reads `GEN7_START_SKIP` each
+/// time Start is pressed in one, and only "1" turns it on. Set on the emulation thread, which runs the override.
+fn set_start_skip(on: bool) {
+    std::env::set_var("GEN7_START_SKIP", if on { "1" } else { "0" });
 }
 
 /// A new surface and swapchain for a second display whose presenter failed. The old one
@@ -559,7 +565,7 @@ pub fn run(app: &AndroidApp) -> Result<Ended, String> {
     if let Some(files) = app.internal_data_path() {
         crate::precompile::set_cache_home(&files);
     }
-    let launch = platform::launch(app)?;
+    let mut launch = platform::launch(app)?;
     let _session = bridge::Session::start(app);
     let mut settings = launch.advanced.clone();
     for change in crate::precompile::as_run(&mut settings, app.internal_data_path().as_deref()) {
@@ -891,6 +897,46 @@ pub fn run(app: &AndroidApp) -> Result<Ended, String> {
                     settings.fast_forward_max = max;
                     settings.fast_forward_mode = mode;
                 }
+                Command::Inset { picture, size, place } => {
+                    // as Layout: the screens are placed again, and a touch held across the change is dropped
+                    if picture {
+                        (settings.pip_size, settings.pip_place) = (size, place);
+                    } else {
+                        (settings.popup_size, settings.popup_place) = (size, place);
+                    }
+                    if let Some(s) = &mut surface {
+                        s.configure(&geometry::display(&settings, false, second.is_some()));
+                    }
+                    input.state.touch = None;
+                    input.finger = None;
+                    bridge::clear_input();
+                }
+                Command::Resolution { scale, half_bottom } => {
+                    // a game started here later (none running yet, or a native Restart) draws at them
+                    settings.half_res_bottom = half_bottom;
+                    launch.resolution = scale;
+                    if let Some(system) = &mut system {
+                        match system.set_resolution(scale, half_bottom) {
+                            Ok(name) => log::info!("drawing on {name} through Vulkan"),
+                            Err(error) => {
+                                log::error!("{error}");
+                                platform::message(app, &format!("The resolution didn't change: {error}"));
+                            }
+                        }
+                        // the scale taken, which a failed change leaves at the old one
+                        launch.resolution = system.config.resolution;
+                        // as Restart: the screens' CPU copies were the old scale's
+                        for s in [&mut surface, &mut second].into_iter().flatten() {
+                            s.cpu_images = [None, None, None];
+                        }
+                    }
+                }
+                Command::Controls { swap_face_buttons, skip_cutscenes } => {
+                    // each key is mapped through settings as it is read, so the swap holds from the next key on
+                    settings.button_mapping = if swap_face_buttons { ButtonMapping::Xbox } else { ButtonMapping::Nintendo };
+                    settings.skip_cutscenes = skip_cutscenes;
+                    set_start_skip(skip_cutscenes);
+                }
                 Command::Recall(turn) => {
                     if let Some(system) = &mut system {
                         match recall.recall(system, turn) {
@@ -1127,6 +1173,7 @@ pub fn run(app: &AndroidApp) -> Result<Ended, String> {
                 // the update ExaltSetup installed, which the game's code was built from (ExaltSetup.installedUpdate)
                 update: Some(launch.data.join(INSTALLED_UPDATE)).filter(|path| path.is_file()),
                 hardware_renderer: settings.hardware_renderer,
+                gles: settings.gles_renderer,
                 texture_packs: launch.texture_packs,
                 resolution: launch.resolution,
                 half_res_bottom: settings.half_res_bottom,
@@ -1141,11 +1188,12 @@ pub fn run(app: &AndroidApp) -> Result<Ended, String> {
                 loaded.config.region = settings.region as u8;
             }
             BONUS_BOX.store(settings.bonus_box, std::sync::atomic::Ordering::Release);
-            // read by the Gen 7 Start-to-skip override each time Start is pressed in a cutscene; only "1" turns it on
-            std::env::set_var("GEN7_START_SKIP", if settings.skip_cutscenes { "1" } else { "0" });
+            set_start_skip(settings.skip_cutscenes);
             // The loader selected only enhancements matching this title/build.
+            // the scale the GPU really draws at: 1 when the hardware renderer is off or did not start
+            let scale = loaded.gpu.scale();
             for cheat in loaded.cheats.iter_mut().filter(|cheat| cheat.builtin) {
-                cheat.enabled = settings.enhancements.contains(&cheat.name);
+                cheat.enabled = zakuro_core::enhancements::enabled(&cheat.name, &settings.enhancements, scale);
             }
             for name in &settings.enhancements {
                 if !loaded
@@ -1159,10 +1207,11 @@ pub fn run(app: &AndroidApp) -> Result<Ended, String> {
                     );
                 }
             }
+            // the settings list only what the player turns on and off; the resolution decides the rest
             let available: Vec<_> = loaded
                 .cheats
                 .iter()
-                .filter(|cheat| cheat.builtin)
+                .filter(|cheat| cheat.builtin && zakuro_core::enhancements::players_choice(&cheat.name))
                 .take(32)
                 .map(
                     |cheat| serde_json::json!({"name": cheat.name, "note": cheat.notes.join("\n")}),
@@ -1180,7 +1229,9 @@ pub fn run(app: &AndroidApp) -> Result<Ended, String> {
                     );
                 }
             }
+            // OpenGL ES draws no pictures in between, which the game's settings say
             if settings.interpolate
+                && !settings.gles_renderer
                 && (!settings.interpolate_on_main(second.is_some())
                     || !s.shared
                     || !loaded.gpu.interpolates())
@@ -1188,9 +1239,14 @@ pub fn run(app: &AndroidApp) -> Result<Ended, String> {
                 platform::message(app, "Frame interpolation requires shared GPU presentation");
             }
             if settings.hardware_renderer && !loaded.gpu.draws_on_gpu() {
-                return Err("Could not start the Vulkan hardware renderer. Select Software 3D rendering to troubleshoot, or use a compatible Vulkan 1.3 driver.".into());
+                return Err(if settings.gles_renderer {
+                    "Could not start the OpenGL ES renderer. Set the game's renderer back to Vulkan in its settings.".into()
+                } else {
+                    "Could not start the Vulkan hardware renderer. Select Software 3D rendering to troubleshoot, or use a compatible Vulkan 1.3 driver.".into()
+                });
             }
-            if !loaded.gpu.shows_directly() {
+            // OpenGL ES's pictures are always read back
+            if !settings.gles_renderer && !loaded.gpu.shows_directly() {
                 log::warn!("Vulkan renderer is not sharing the presentation device");
             }
             pokemon = loaded

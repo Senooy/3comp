@@ -53,7 +53,7 @@ impl Screens {
             Screens::TopOnly => ScreenLayout::TopOnly,
             Screens::BottomOnly => ScreenLayout::BottomOnly,
             Screens::LargeTop => ScreenLayout::LargeTop,
-            Screens::OneScreen => ScreenLayout::OneScreen { bottom: false },
+            Screens::OneScreen => ScreenLayout::one_screen(false),
         }
     }
 

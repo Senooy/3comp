@@ -23,7 +23,8 @@ import org.json.JSONObject;
  * touch screen). Where each group sits depends on how the phone is held: a preset for each orientation (Classic,
  * Compact and Wide sideways, Upright held upright), or the player's own arrangement made in the editor. Places are
  * kept as fractions of the window (its centre) and a size, in Exalt.prefs: the same for every game, as they fit hands
- * rather than games.
+ * rather than games. So are the groups the player hid (for each orientation), how opaque the controls are and
+ * whether a press vibrates.
  */
 final class TouchControls {
     private static final String TAG = "EmblemDS";
@@ -65,6 +66,9 @@ final class TouchControls {
 
     static final String CUSTOM = "Custom";
     static final float MIN_SCALE = 0.6f, MAX_SCALE = 1.8f;
+    /** The opacities offered, in percent, fully opaque (as before the setting) first. */
+    static final int[] OPACITY_STEPS = {100, 80, 60, 40, 25};
+    private static final String OPACITY = "touch_opacity", HAPTICS = "touch_haptics";
 
     /** The presets for a window held sideways, then the one held upright (the screens at the top, controls under them). */
     static final Map<String, Map<Part, Place>> LANDSCAPE = new LinkedHashMap<>(), PORTRAIT = new LinkedHashMap<>();
@@ -145,11 +149,41 @@ final class TouchControls {
         edit.putString(key(upright, "custom"), json.toString()).putString(key(upright, "preset"), CUSTOM).apply();
     }
 
-    /** Back to the first preset for both orientations (Settings' Reset touch controls). */
+    /** Back to the first preset for both orientations, nothing hidden, opaque and silent (Settings' Reset touch controls). */
     static void reset(Context c) {
         SharedPreferences.Editor edit = Exalt.prefs(c).edit();
-        for (boolean upright : new boolean[] {false, true}) edit.remove(key(upright, "preset")).remove(key(upright, "custom"));
-        edit.apply();
+        for (boolean upright : new boolean[] {false, true}) edit.remove(key(upright, "preset")).remove(key(upright, "custom")).remove(key(upright, "hidden"));
+        edit.remove(OPACITY).remove(HAPTICS).apply();
+    }
+
+    /** The groups the player hid for an orientation (names that are no group any more are left out). */
+    static java.util.Set<Part> hidden(Context c, boolean upright) {
+        java.util.Set<Part> out = java.util.EnumSet.noneOf(Part.class);
+        for (String name : Exalt.prefs(c).getStringSet(key(upright, "hidden"), java.util.Collections.emptySet()))
+            for (Part part : Part.values()) if (part.name().equals(name)) out.add(part);
+        return out;
+    }
+
+    static void setHidden(Context c, boolean upright, java.util.Set<Part> parts) {
+        java.util.Set<String> names = new java.util.HashSet<>();
+        for (Part part : parts) names.add(part.name());
+        Exalt.prefs(c).edit().putStringSet(key(upright, "hidden"), names).apply();
+    }
+
+    /** How opaque the controls are, 0 to 1: one of OPACITY_STEPS. */
+    static float opacity(Context c) { return opacityPercent(c) / 100f; }
+
+    static int opacityPercent(Context c) {
+        int saved = Exalt.prefs(c).getInt(OPACITY, OPACITY_STEPS[0]);
+        for (int step : OPACITY_STEPS) if (step == saved) return saved;
+        return OPACITY_STEPS[0];
+    }
+
+    /** Whether a press vibrates (Android's own touch vibration, so the system's switch for it applies too). */
+    static boolean haptics(Context c) { return Exalt.prefs(c).getBoolean(HAPTICS, false); }
+
+    static void setLook(Context c, int opacityPercent, boolean haptics) {
+        Exalt.prefs(c).edit().putInt(OPACITY, opacityPercent).putBoolean(HAPTICS, haptics).apply();
     }
 
     /** Height over width of the two screens stacked (400 wide, 240 + 240 tall), which an upright window has at its top. */
@@ -198,6 +232,8 @@ final class TouchControls {
         /** Tools: which of its three a finger is on (-1: none). */
         private int tool = -1;
         private boolean fastForwardDown, touchScreenDown;
+        /** Whether a press vibrates (TouchControls.haptics); Game sets it. */
+        boolean haptics;
 
         PartView(Context c, Part part, Sink sink, boolean playing) {
             super(c);
@@ -281,6 +317,8 @@ final class TouchControls {
         @Override public boolean onTouchEvent(MotionEvent e) {
             if (!playing) return false;
             int action = e.getActionMasked();
+            // a group of 3DS buttons vibrates for each button pressed, below; the others when touched
+            if (action == MotionEvent.ACTION_DOWN && !pressesButtons()) buzz();
             if (part == Part.CIRCLE || part == Part.CSTICK) return stick(e, action);
             if (part == Part.TOOLS) return tools(e, action);
             if (part == Part.TOUCH_SCREEN) return touchScreen(action);
@@ -295,9 +333,18 @@ final class TouchControls {
                 if (action != MotionEvent.ACTION_CANCEL && !lifting) now |= pressAt(e.getX(i), e.getY(i));
             }
             int changed = now ^ held;
+            if ((now & ~held) != 0) buzz();
             for (int bit = 1; bit != 0 && bit <= ZR; bit <<= 1) if ((changed & bit) != 0) sink.button(bit, (now & bit) != 0);
             if (changed != 0) { held = now; invalidate(); }
             return true;
+        }
+
+        /** Whether the group is 3DS buttons (pressAt), not a stick or one of 3comp's own. */
+        private boolean pressesButtons() {
+            switch (part) {
+                case DPAD: case FACE: case START_SELECT: case L: case ZL: case R: case ZR: return true;
+                default: return false;
+            }
         }
 
         /** The buttons a finger at x, y presses. The D-pad takes diagonals: two directions near a corner. */
@@ -354,6 +401,8 @@ final class TouchControls {
             } else if (action == MotionEvent.ACTION_CANCEL) { tool = -1; invalidate(); }
             return true;
         }
+
+        private void buzz() { if (haptics) performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY); }
 
         /** As a tool: it acts when the finger lifts, and a cancelled touch does nothing. */
         private boolean touchScreen(int action) {

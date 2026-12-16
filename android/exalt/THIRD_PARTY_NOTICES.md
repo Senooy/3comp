@@ -13,6 +13,7 @@ published with that release on GitHub.
 | --- | --- | --- |
 | [Zakuro](https://github.com/fearkov/zakuro) | the emulator runtime | MIT |
 | [Zakuroishi](https://github.com/Sekyleky/Zakuroishi) | the Android app 3comp is built from | MIT |
+| [Pocket Native](https://github.com/whovian64/pocket-native) (35d84e5), by fearkov and whovian | the OpenGL ES renderer (`crates/zakuro-gpu/src/raster/gles.rs`, `gles/`, `shaders/raster_gles.frag`) and the right eye's draw skip (`crates/zakuro-gpu/src/right_eye.rs`) | MIT (`assets/licenses/POCKET-NATIVE.txt`) |
 | [3dsrecomp](https://github.com/teton-dev/3dsrecomp) (e5d98af, a fork of [fearkov/3dsrecomp](https://github.com/fearkov/3dsrecomp)) | recompiles the game's code on the device | MIT |
 | [PokeDaisy](https://pokedaisy.com) | the one-screen layout's scene reading for the Gen 6 and Gen 7 Pokémon games, and move text and battle buttons for Gen 6 (`crates/oras-mods/src/scene.rs`, `gen6_text.rs`, `battle_buttons.rs`, ported to Rust; see `crates/oras-mods/NOTICE`). Based on PokeDaisy by Lidor Itzhari - https://pokedaisy.com | GPL-3.0-only, with the attribution term of its NOTICE |
 | [Fire Emblem: Awakening recompilation project](https://github.com/Zelkin1/fe-awakening-recomp) 1.0.17 | the feet mod's model builder (`crates/exalt-mods/src/feet`, `src/lz.rs`, unchanged; see `crates/exalt-mods/NOTICE.md`) | MIT |

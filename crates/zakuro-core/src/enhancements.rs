@@ -64,7 +64,7 @@ pub fn for_title(program_id: u64, build: &str) -> Vec<Enhancement> {
 /// enhancements that leave out a title's own glow and have its 3D scene brightened in its
 /// place: the title, the build, the enhancement, and the copy of the scene the title still
 /// makes where the glow went, which marks the moment, after the 3D and before the 2D.
-const TONED: [(u64, &str, &str, zakuro_gpu::ToneCopy); 4] = [
+const TONED: [(u64, &str, &str, zakuro_gpu::ToneCopy); 12] = [
     (
         0x0004_0000_000A_0500,
         "rev0",
@@ -79,6 +79,16 @@ const TONED: [(u64, &str, &str, zakuro_gpu::ToneCopy); 4] = [
     (0x0004_0000_001B_4000, "rev0", "No glow", ECHOES_TONE),
     // Echoes' update: its glow pass draws into the same buffers
     (0x0004_0000_001B_4000, "update 1", "No glow", ECHOES_TONE),
+    // the Gen 7 Pokémon games, Sun, Moon, Ultra Sun and Ultra Moon, cartridge and v1.2: their
+    // bloom pass copies the frame onto itself in place of its blur (enhancements.txt)
+    (0x0004_0000_0016_4800, "rev0", "No ghosting", GEN7_TONE),
+    (0x0004_0000_0016_4800, "update 2", "No ghosting", GEN7_TONE),
+    (0x0004_0000_0017_5E00, "rev0", "No ghosting", GEN7_TONE),
+    (0x0004_0000_0017_5E00, "update 2", "No ghosting", GEN7_TONE),
+    (0x0004_0000_001B_5000, "rev0", "No ghosting", GEN7_TONE),
+    (0x0004_0000_001B_5000, "update 2", "No ghosting", GEN7_TONE),
+    (0x0004_0000_001B_5100, "rev0", "No ghosting", GEN7_TONE),
+    (0x0004_0000_001B_5100, "update 2", "No ghosting", GEN7_TONE),
 ];
 
 // Fire Emblem Echoes' battle scene, 256x400 RGBA8, copied onto itself where the bloom
@@ -88,6 +98,12 @@ const TONED: [(u64, &str, &str, zakuro_gpu::ToneCopy); 4] = [
 // faded: through the swirls the copy's line width says how much of it to lay
 const ECHOES_TONE: zakuro_gpu::ToneCopy =
     zakuro_gpu::ToneCopy { input: 0x1800_0000, output: 0x1800_0000, size: 0x6_4000, lift: 0.3, gain: 1.0, contrast: 1.0, saturation: 1.1, bloom: 1.0, threshold: 0.4, faded: true };
+
+// the Gen 7 Pokémon games' frame, 256x512 RGBA8, where their bloom was left out: a light
+// bloom of its own, only of its brighter parts, a little of the game's look kept (the
+// game's own lies over the whole 3D, warm, and ghosts above 1x). chosen by eye
+const GEN7_TONE: zakuro_gpu::ToneCopy =
+    zakuro_gpu::ToneCopy { input: 0x1800_0000, output: 0x1800_0000, size: 0x8_0000, lift: 0.0, gain: 1.0, contrast: 1.0, saturation: 1.0, bloom: 0.2, threshold: 0.65, faded: false };
 
 const AWAKENING_TONE: zakuro_gpu::ToneCopy =
     zakuro_gpu::ToneCopy { input: 0x1800_0000, output: 0x1838_0000, size: 0x6_8000, lift: 1.0, gain: 1.33, contrast: 1.02, saturation: 1.375, bloom: 0.0, threshold: 0.0, faded: false };
@@ -167,19 +183,61 @@ pub fn dead_colors(program_id: u64, build: &str) -> Vec<u32> {
     DEAD_COLORS.iter().filter(|&&(id, made_for, _)| id == program_id && made_for == build).flat_map(|&(.., depth)| depth.iter().copied()).collect()
 }
 
+/// titles that draw a second picture for the top screen that is not the right eye's, so the right eye's draws are
+/// never left out for them (zakuro_gpu right_eye.rs). Pocket Native's list (titles/<id>/profile.toml with
+/// skip_right_eye = false, at 35d84e5), every release it has; not seen here, as it only shows in play.
+const RIGHT_EYE_DRAWN: [u64; 11] = [
+    // Luigi's Mansion 2
+    0x0004_0000_0005_5F00,
+    0x0004_0000_0007_6400,
+    0x0004_0000_0007_6500,
+    0x0004_0000_000D_0000,
+    // Rayman Origins
+    0x0004_0000_0005_7600,
+    0x0004_0000_0005_A500,
+    0x0004_0000_0008_4400,
+    // Minecraft: New Nintendo 3DS Edition (Pocket Native took 0x17CA00 off the list again)
+    0x0004_0000_0017_FD00,
+    0x0004_0000_001B_8700,
+    // Luigi's Mansion
+    0x0004_0000_001D_1900,
+    0x0004_0000_001D_1A00,
+];
+
+/// whether the title always has its right eye's pictures drawn, see RIGHT_EYE_DRAWN.
+pub fn right_eye_drawn(program_id: u64) -> bool {
+    RIGHT_EYE_DRAWN.contains(&program_id)
+}
+
 /// the enhancements of this build that leave out a glow, and the copy marking where the scene
 /// is brightened in its place.
 pub fn tones(program_id: u64, build: &str) -> Vec<(String, zakuro_gpu::ToneCopy)> {
     TONED.iter().filter(|&&(id, made_for, ..)| id == program_id && made_for == build).map(|&(_, _, name, tone)| (name.to_owned(), tone)).collect()
 }
 
-/// the game's enhancements as cheats of its own, the ones named in on
-/// turned on, which go nowhere near the player's cheat file.
-pub fn cheats(program_id: u64, build: &str, on: &[String]) -> Vec<Cheat> {
+/// enhancements that are not the player's choice: they fix how a game looks when the host's GPU
+/// draws it above the console's resolution, so they are on at 2x and up and off at 1x, where the
+/// game looks as it does on a console.
+const ABOVE_1X: [&str; 1] = ["No ghosting"];
+
+/// whether the player turns an enhancement on and off, rather than the resolution, see ABOVE_1X.
+pub fn players_choice(name: &str) -> bool {
+    !ABOVE_1X.contains(&name)
+}
+
+/// whether an enhancement runs: the player's choice when it is one (named in on), else
+/// whether resolution is above 1x.
+pub fn enabled(name: &str, on: &[String], resolution: u32) -> bool {
+    if players_choice(name) { on.iter().any(|chosen| chosen == name) } else { resolution > 1 }
+}
+
+/// the game's enhancements as cheats of its own, each turned on as enabled says,
+/// which go nowhere near the player's cheat file.
+pub fn cheats(program_id: u64, build: &str, on: &[String], resolution: u32) -> Vec<Cheat> {
     for_title(program_id, build)
         .into_iter()
         .map(|enhancement| {
-            let credit = if enhancement.name == "No Outlines" {
+            let credit = if enhancement.author == "community" {
                 "Community code.".to_owned()
             } else {
                 format!("Code by {}, from the 60 FPS thread on GBAtemp.", enhancement.author)
@@ -187,7 +245,7 @@ pub fn cheats(program_id: u64, build: &str, on: &[String]) -> Vec<Cheat> {
             let notes = [enhancement.note, credit].into_iter().filter(|line| !line.is_empty()).collect();
             let mut cheat = Cheat::new(&enhancement.name, enhancement.lines, notes);
             cheat.builtin = true;
-            cheat.enabled = on.contains(&enhancement.name);
+            cheat.enabled = enabled(&enhancement.name, on, resolution);
             cheat
         })
         .collect()
@@ -210,7 +268,7 @@ mod tests {
         assert!(for_title(0x0004_0000_0008_C300, "rev0").is_empty());
         assert!(for_title(0x0004_0000_0008_C300, "update 1").is_empty());
 
-        let cheats = cheats(0x0004_0000_0008_C300, "rev2", &["60 FPS".to_owned()]);
+        let cheats = cheats(0x0004_0000_0008_C300, "rev2", &["60 FPS".to_owned()], 1);
         assert!(cheats[0].enabled && cheats[0].builtin);
         assert_eq!(cheats[0].notes.len(), 2);
     }
@@ -255,7 +313,7 @@ mod tests {
             let outlines: Vec<_> = for_title(id, build).into_iter().filter(|code| code.name == "No Outlines").collect();
             assert_eq!(outlines.len(), 1, "{id:016X} {build}");
             assert_eq!(outlines[0].lines, [line], "{id:016X} {build}");
-            let cheats = cheats(id, build, &["No Outlines".into()]);
+            let cheats = cheats(id, build, &["No Outlines".into()], 1);
             assert!(cheats.iter().find(|cheat| cheat.name == "No Outlines").unwrap().enabled);
             assert!(cheats.iter().filter(|cheat| cheat.name != "No Outlines").all(|cheat| !cheat.enabled));
         }
@@ -264,6 +322,42 @@ mod tests {
                 assert!(!for_title(id, unchecked).iter().any(|code| code.name == "No Outlines"), "{id:016X} {unchecked}");
             }
         }
+    }
+
+    #[test]
+    fn gen7_has_no_ghosting_above_1x_on_the_builds_it_was_checked_on() {
+        // the bloom pass's body past its checks, 17 words from 0x2C into it, each build's read in its own code:
+        // Ultra Moon's pass is 4 bytes after Ultra Sun's on the cartridge and in v1.2 (update 2); Sun and Moon share
+        // theirs. the last word goes back to the pass's own way out
+        let builds: [(u64, &str, &str, &str); 8] = [
+            (0x0004_0000_0016_4800, "rev0", "0041AB3C E59500E0", "0041AB7C EA000037"),
+            (0x0004_0000_0016_4800, "update 2", "0041C3C0 E59500E0", "0041C400 EA000037"),
+            (0x0004_0000_0017_5E00, "rev0", "0041AB3C E59500E0", "0041AB7C EA000037"),
+            (0x0004_0000_0017_5E00, "update 2", "0041C3C0 E59500E0", "0041C400 EA000037"),
+            (0x0004_0000_001B_5000, "rev0", "0042D6A8 E59500E0", "0042D6E8 EA000037"),
+            (0x0004_0000_001B_5000, "update 2", "0042EF98 E59500E0", "0042EFD8 EA000037"),
+            (0x0004_0000_001B_5100, "rev0", "0042D6AC E59500E0", "0042D6EC EA000037"),
+            (0x0004_0000_001B_5100, "update 2", "0042EF9C E59500E0", "0042EFDC EA000037"),
+        ];
+        for (id, build, first, last) in builds {
+            let ghosting: Vec<_> = for_title(id, build).into_iter().filter(|code| code.name == "No ghosting").collect();
+            assert_eq!(ghosting.len(), 1, "{id:016X} {build}");
+            let lines = &ghosting[0].lines;
+            assert_eq!((lines.len(), lines[0].as_str(), lines[16].as_str()), (17, first, last), "{id:016X} {build}");
+            // the frame the pass copies onto itself is where the GPU lays its light bloom
+            let tone = tones(id, build).into_iter().find(|(name, _)| name == "No ghosting").map(|(_, tone)| tone);
+            assert_eq!(tone.map(|tone| (tone.input, tone.output, tone.size)), Some((0x1800_0000, 0x1800_0000, 0x8_0000)), "{id:016X} {build}");
+            // the resolution turns it on and off, whatever the player's list says
+            let on = |chosen: &[String], resolution| cheats(id, build, chosen, resolution).into_iter().find(|cheat| cheat.name == "No ghosting").unwrap().enabled;
+            assert!(on(&[], 2) && on(&[], 4), "{id:016X} {build}");
+            assert!(!on(&["No ghosting".into()], 1), "{id:016X} {build}");
+        }
+        for id in [0x0004_0000_0016_4800, 0x0004_0000_0017_5E00, 0x0004_0000_001B_5000, 0x0004_0000_001B_5100] {
+            for unchecked in ["rev1", "update 1", "update 3"] {
+                assert!(!for_title(id, unchecked).iter().any(|code| code.name == "No ghosting"), "{id:016X} {unchecked}");
+            }
+        }
+        assert!(!players_choice("No ghosting") && players_choice("No Outlines"));
     }
 
     #[test]
@@ -335,6 +429,19 @@ mod tests {
             assert!(lines.is_some() && lines == outlines(game, "update 5"), "{hack:016X}");
             assert!(outlines(hack, "rev0").is_none(), "{hack:016X}");
         }
+    }
+
+    /// X and Y Legacy's 16:9 is the update's, hooked at the same place, with its code in the zeros Legacy leaves
+    /// before 0x53F000, branched to from the hook.
+    #[test]
+    fn xy_legacy_widescreen_hooks_its_own_cave() {
+        let wide = |id| for_title(id, "rev5").into_iter().find(|code| code.name == "16:9").map(|code| code.lines).unwrap();
+        let x = wide(0x0004_0000_0E4C_3100);
+        assert_eq!(x, wide(0x0004_0000_0E4C_3200));
+        assert_eq!(x.len(), 11);
+        assert_eq!(x[0], "0053EFD4 EEB09B41"); // the instruction the hook replaces, first
+        assert_eq!(x[10], "002FE1F0 EB090377"); // bl 0x53EFD4
+        assert!(x[..10].iter().all(|line| ("0053EFD4".."0053F000").contains(&&line[..8])));
     }
 
     /// Awakening USA's 16:9, relocated from the EUR code: its sites, and a cave in the text

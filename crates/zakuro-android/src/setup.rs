@@ -129,14 +129,19 @@ pub extern "system" fn Java_io_github_zakuro_android_ExaltSetup_nativeInspectUpd
     answer(&mut env, Some(result.unwrap_or_else(|problem| problem)))
 }
 
-/// [the cartridge release's remaster version, the installed update's title version or -1]: the picker's version label.
-fn versions(rom: &Path, update: Option<&Path>) -> Result<[i32; 2], String> {
+/// [the cartridge release's remaster version, the installed update's title version or -1, its remaster version or -1]:
+/// the picker's version label, and the update a ROM hack is made for (enhancements.txt's "update N" is the remaster
+/// version, which a decryptor can't get wrong as it can the title version).
+fn versions(rom: &Path, update: Option<&Path>) -> Result<[i32; 3], String> {
     let title = zakuro_fs::Title::load(rom).map_err(|e| format!("The game file can't be read: {e}"))?;
-    let updated = match update {
-        Some(path) => i32::from(load_update(title.program_id(), path)?.version),
-        None => -1,
+    let (updated, remaster) = match update {
+        Some(path) => {
+            let update = load_update(title.program_id(), path)?;
+            (i32::from(update.version), i32::from(update.title.exheader.remaster_version))
+        }
+        None => (-1, -1),
     };
-    Ok([i32::from(title.exheader.remaster_version), updated])
+    Ok([i32::from(title.exheader.remaster_version), updated, remaster])
 }
 
 /// update: empty for none. Null when either file can't be read (logged).
@@ -153,7 +158,7 @@ pub extern "system" fn Java_io_github_zakuro_android_ExaltSetup_nativeVersions<'
     let result = std::panic::catch_unwind(|| versions(Path::new(&rom), update.as_deref()))
         .unwrap_or_else(|_| Err("reading the versions panicked".to_owned()));
     match result {
-        Ok(values) => match env.new_int_array(2) {
+        Ok(values) => match env.new_int_array(values.len() as i32) {
             Ok(array) => {
                 let _ = env.set_int_array_region(&array, 0, &values);
                 array.into_raw()

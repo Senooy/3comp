@@ -67,7 +67,17 @@ public final class HackCartCheck {
         checks++;
         refused(() -> EmblemGames.checkSetup(EmblemGames.ECHOES, VOW), "another game's file for the hack set up again");
         orasHack(EmblemGames.OMEGA_RUBY, EmblemGames.RUTILE_RUBY, "000400000011C400-rutileruby", EmblemGames.ALPHA_SAPPHIRE);
+        orasHack(EmblemGames.OMEGA_RUBY, EmblemGames.RUTHLESS_RUBY, "000400000011C400-ruthlessruby", EmblemGames.ALPHA_SAPPHIRE);
         orasHack(EmblemGames.ALPHA_SAPPHIRE, EmblemGames.STAR_SAPPHIRE, "000400000011C500-starsapphire", EmblemGames.OMEGA_RUBY);
+        require(EmblemGames.hacksOf(EmblemGames.OMEGA_RUBY).equals(Arrays.asList(EmblemGames.RUTILE_RUBY, EmblemGames.RUTHLESS_RUBY)), "Omega Ruby's hacks, in the list's order");
+        require(EmblemGames.hacksOf(EmblemGames.ALPHA_SAPPHIRE).equals(Collections.singletonList(EmblemGames.STAR_SAPPHIRE)), "Alpha Sapphire's one hack");
+        gen7Hack(EmblemGames.ULTRA_SUN, EmblemGames.SUPERNOVA_SUN, "00040000001B5000-supernovasun", EmblemGames.ULTRA_MOON, true);
+        gen7Hack(EmblemGames.ULTRA_SUN, EmblemGames.PHOTONIC_SUN, "00040000001B5000-photonicsun", EmblemGames.ULTRA_MOON, true);
+        require(EmblemGames.hacksOf(EmblemGames.ULTRA_SUN).equals(Arrays.asList(EmblemGames.SUPERNOVA_SUN, EmblemGames.PHOTONIC_SUN)), "Ultra Sun has its two hacks");
+        // Ultra Moon's one-screen layout is not made for its update, which Penumbra Moon always has
+        gen7Hack(EmblemGames.ULTRA_MOON, EmblemGames.PENUMBRA_MOON, "00040000001B5100-penumbramoon", EmblemGames.ULTRA_SUN, false);
+        require(EmblemGames.requiredUpdate(EmblemGames.RUTILE_RUBY) == 0 && EmblemGames.requiredUpdate(EmblemGames.entry(VOW)) == 0,
+                "the other hacks are made from the game as it was released");
         ExaltSetup.Request request = new ExaltSetup.Request();
         require(request.hackKey() == null, "a setup is of the game as it is unless said");
         request.expected = VOW;
@@ -78,13 +88,27 @@ public final class HackCartCheck {
         require(VOW.equals(request.hackKey()), "the hack chosen for a first setup");
     }
 
-    /** A hack that leaves ORAS's code alone: its own cart, made from its own version only, with all its base game's rows. */
+    /** A hack that leaves the code ORAS's rows hook alone: its own cart, made from its own version only, with all its base game's rows. */
     private static void orasHack(EmblemGames.Entry game, EmblemGames.Entry hack, String key, EmblemGames.Entry otherVersion) throws Exception {
         require(hack.id.equals(key) && EmblemGames.entry(key) == hack && EmblemGames.entry(game.id) == game, hack.name + " and " + game.name + " each have their entry");
-        require(EmblemGames.base(hack) == game && EmblemGames.hacksOf(game).equals(Collections.singletonList(hack)), hack.name + " is the one hack of " + game.name);
+        require(EmblemGames.base(hack) == game && EmblemGames.hacksOf(game).contains(hack), hack.name + " is a hack of " + game.name);
         require(EmblemGames.setUpAs(game, key) == hack, game.name + "'s file is set up as " + hack.name);
         refused(() -> EmblemGames.setUpAs(otherVersion, key), otherVersion.name + "'s file as " + hack.name);
         require(game.wide.equals(hack.wide) && hack.pokemon && hack.oras && EmblemGames.oneScreen(hack), hack.name + " has its base game's rows");
+    }
+
+    /** A hack made for Ultra Sun's or Ultra Moon's v1.2 update: its own cart, its base game's rows, Gen 7's, and that update. */
+    private static void gen7Hack(EmblemGames.Entry game, EmblemGames.Entry hack, String key, EmblemGames.Entry otherVersion, boolean oneScreen) throws Exception {
+        require(hack.id.equals(key) && EmblemGames.entry(key) == hack && EmblemGames.entry(game.id) == game, hack.name + " and " + game.name + " each have their entry");
+        require(EmblemGames.base(hack) == game && EmblemGames.hacksOf(game).contains(hack), hack.name + " is a hack of " + game.name);
+        require(EmblemGames.setUpAs(game, key) == hack, game.name + "'s file is set up as " + hack.name);
+        refused(() -> EmblemGames.setUpAs(otherVersion, key), otherVersion.name + "'s file as " + hack.name);
+        require(game.wide.equals(hack.wide) && hack.pokemon && !hack.oras && EmblemGames.isGen7(key) && EmblemGames.oneScreen(hack) == oneScreen,
+                hack.name + " has its base game's rows and Gen 7's");
+        require(EmblemGames.requiredUpdate(hack) == 2 && EmblemGames.requiredUpdate(game) == 0 && "1.2".equals(EmblemGames.supportedUpdate(hack)),
+                hack.name + " needs " + game.name + "'s v1.2 update (remaster 2), and " + game.name + " needs none");
+        String why = EmblemGames.needsUpdate(hack);
+        require(why.contains(hack.name) && why.contains(game.name) && why.contains("1.2"), "the setup says which update: " + why);
     }
 
     /** Both carts installed side by side, as GameImport.activate leaves them. */

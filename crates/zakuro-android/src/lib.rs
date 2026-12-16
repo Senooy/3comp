@@ -11,6 +11,8 @@ mod cart_art;
 mod banner_model;
 #[cfg(any(target_os = "android", test))]
 mod backdrop;
+#[cfg(any(target_os = "android", test))]
+mod cheat_list;
 #[cfg(target_os = "android")]
 mod audio;
 // The desktop frontend's managed queue and time stretcher, shared by path (no cpal in it).

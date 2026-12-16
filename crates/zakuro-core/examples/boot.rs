@@ -35,7 +35,9 @@ fn main() {
         // it, as the frontend does.
         find_recompiled: std::env::var_os("ZAKURO_FIND_RECOMPILED").is_some(),
         // ZAKURO_RASTERIZER=hardware draws on the host GPU.
-        hardware_renderer: std::env::var("ZAKURO_RASTERIZER").is_ok_and(|v| v == "hardware"),
+        // ZAKURO_RASTERIZER=hardware draws through Vulkan, =gles through OpenGL ES
+        hardware_renderer: std::env::var("ZAKURO_RASTERIZER").is_ok_and(|v| v == "hardware" || v == "gles"),
+        gles: std::env::var("ZAKURO_RASTERIZER").is_ok_and(|v| v == "gles"),
         // ZAKURO_RESOLUTION=3 draws at three times the console's resolution.
         resolution: std::env::var("ZAKURO_RESOLUTION").ok().and_then(|v| v.parse().ok()).unwrap_or(1),
         // ZAKURO_UPDATE=file.cia runs the title with its update, and
@@ -244,6 +246,11 @@ fn main() {
     // buffers, as a frontend showing no stereo does
     if std::env::var("ZAKURO_RIGHT_EYE").is_ok_and(|v| v == "0") {
         system.gpu.right_eye_shown = false;
+    }
+    // ZAKURO_RIGHT_EYE_DRAWS=1 still draws the right eye's own pictures while
+    // it is not shown, to compare against leaving them out
+    if std::env::var("ZAKURO_RIGHT_EYE_DRAWS").is_ok_and(|v| v == "1") {
+        system.gpu.skip_unshown_right_eye = false;
     }
     // ZAKURO_EXPERIMENT=bits turns on zakuro_gpu::EXPERIMENT's A/B switches, as the Android
     // runtime's debug.zakuro.experiment does

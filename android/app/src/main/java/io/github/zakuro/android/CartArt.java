@@ -121,7 +121,8 @@ final class CartArt {
             paint.setColor(INK);
             paint.setTypeface(Typeface.create("serif", Typeface.BOLD));
             paint.setTextAlign(Paint.Align.CENTER);
-            String[] lines = game.name.replace(": ", ":\n").replace("Fire Emblem ", "Fire Emblem\n").split("\n");
+            String name = id == null ? game.name : EmblemGames.shownName(c, id);
+            String[] lines = name.replace(": ", ":\n").replace("Fire Emblem ", "Fire Emblem\n").split("\n");
             float base = art.height() / (lines.length + 0.6f), widest = 0f;
             paint.setTextSize(base);
             for (String line : lines) widest = Math.max(widest, paint.measureText(line));

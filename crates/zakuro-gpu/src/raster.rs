@@ -10,6 +10,10 @@ use crate::lighting::{Lighting, Tables};
 
 #[cfg(feature = "vulkan")]
 pub(crate) mod hardware;
+#[cfg(feature = "gles")]
+pub(crate) mod gles;
+#[cfg(feature = "vulkan")]
+pub(crate) mod host_gpu;
 use crate::texture::TextureFormat;
 use crate::shader::{self, ShaderUnit, Vec4};
 use crate::{format::ColorFormat, GpuMemory};
@@ -1933,7 +1937,7 @@ struct BoundTexture {
 /// coordinates change across the screen gives, plus the bias, kept between
 /// the smallest and largest level the unit allows, 0 being the largest
 /// size and each step up half the last.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 struct Lod {
     /// in 256ths.
     bias: i16,
@@ -2041,7 +2045,7 @@ pub struct Resources {
     semantics: LastSemantics,
     /// the host GPU, when draws go to it rather than to the software path.
     #[cfg(feature = "vulkan")]
-    pub(crate) hardware: Option<hardware::Hardware>,
+    pub(crate) hardware: Option<host_gpu::HostGpu>,
 }
 
 impl Resources {
@@ -2074,7 +2078,7 @@ impl Resources {
     pub(crate) fn set_bottom_draw(&mut self, bottom: bool) {
         #[cfg(feature = "vulkan")]
         if let Some(hardware) = self.hardware.as_mut() {
-            hardware.bottom_draw = bottom;
+            hardware.set_bottom_draw(bottom);
         }
         #[cfg(not(feature = "vulkan"))]
         let _ = bottom;
@@ -2084,7 +2088,7 @@ impl Resources {
     pub(crate) fn set_pass(&mut self, pass: Pass) {
         #[cfg(feature = "vulkan")]
         if let Some(hardware) = self.hardware.as_mut() {
-            hardware.pass = pass;
+            hardware.set_pass(pass);
         }
         #[cfg(not(feature = "vulkan"))]
         let _ = pass;
@@ -2692,7 +2696,13 @@ impl BoundTexture {
         let fy = (1.0 - v) * (self.height >> level) as f32;
 
         if !linear {
-            return self.texel(level, fx.floor() as i32, fy.floor() as i32);
+            // the PICA rounds v down to a texel counted from the bottom and
+            // flips that: on a texel's edge flipping first would round into the
+            // texel above. Etrian Odyssey V's map overlay samples its icon
+            // atlas at v = 1 for nothing, the transparent bottom row.
+            let rows = (self.height >> level) as i32;
+            let y = rows - 1 - (v * rows as f32).floor() as i32;
+            return self.texel(level, fx.floor() as i32, y);
         }
 
         // texel centers sit at half-integer positions.
@@ -4074,7 +4084,7 @@ fn rasterize_with_sample<M: GpuMemory, const CAPTURE: bool>(
             Vertices::Raw { vertex_shader, raw, order } => Some((vertex_shader, hardware::Inputs::Raw(raw), None, Some(order))),
             Vertices::Shaded(_) | Vertices::Prepared(_) => None,
         };
-        let gpu = |unit: &ShaderUnit, hardware: &mut hardware::Hardware, semantics: &mut LastSemantics| {
+        let gpu = |unit: &ShaderUnit, hardware: &mut host_gpu::HostGpu, semantics: &mut LastSemantics| {
             hardware.shades() && whole && registers[REG_GEOSTAGE_CONFIG] & 0x3 != 2 && hardware.shades_program(unit, semantics.get(registers))
         };
         if let Some((unit, inputs, order, raw)) = unshaded.filter(|&(unit, ..)| gpu(unit, hardware, &mut resources.semantics)) {
@@ -4159,7 +4169,7 @@ fn rasterize_with_sample<M: GpuMemory, const CAPTURE: bool>(
         }
         // the draw in between goes into twins alone, which the software
         // path has none of
-        if hardware.pass == Pass::Twin {
+        if hardware.pass() == Pass::Twin {
             return Some(0);
         }
         // the software path works on guest memory, which has to hold what
@@ -4657,7 +4667,7 @@ mod tests {
             let Ok(mut hardware) = hardware::Hardware::new() else { return };
             assert_eq!(hardware.set_scale(scale), scale);
             let mut memory = ConsoleMemory::default();
-            let mut resources = Resources { hardware: Some(hardware), ..Default::default() };
+            let mut resources = Resources { hardware: Some(hardware.into()), ..Default::default() };
             rasterize_shaded(&registers, &mut memory, &mut resources, &cover(-0.5, RED));
             resources.hardware.as_mut().unwrap().flush(&mut memory).unwrap();
             check(&mut memory, &format!("GPU at {scale}x"));
@@ -4669,6 +4679,53 @@ mod tests {
         let mut bytes = vec![0u8; 8 * 8 * 4];
         memory.read(COLOR, &mut bytes);
         assert!(bytes.as_chunks::<4>().0.iter().all(|p| ColorFormat::Rgba8.decode(p) == [255, 0, 0, 255]));
+    }
+
+    #[cfg(feature = "vulkan")]
+    /// the resolution changed with the title running on (Gpu::restart_hardware_renderer): what
+    /// the GPU drew comes down to memory, and the renderer at the new scale draws on from it as
+    /// one that started at that scale does.
+    #[test]
+    fn the_resolution_changes_with_the_picture_kept() {
+        let Ok(device) = hardware::own_device() else { return };
+        let device = std::sync::Arc::new(device);
+        let registers = target_registers();
+        // the target's lower left half, drawn over the whole
+        let half: Vec<Vertex> = cover(-0.5, RED)
+            .into_iter()
+            .zip([[-1.0, -1.0], [1.0, -1.0], [-1.0, 1.0]])
+            .map(|(vertex, [x, y])| Vertex { clip: [x, y, -0.5, 1.0], ..vertex })
+            .collect();
+        let draw = |gpu: &mut crate::Gpu, memory: &mut ConsoleMemory, shaded: &[Vertex]| {
+            rasterize_shaded(&registers, memory, &mut gpu.resources, shaded);
+        };
+        let read = |memory: &mut ConsoleMemory| {
+            let mut bytes = vec![0u8; 8 * 8 * 4];
+            memory.read(COLOR, &mut bytes);
+            bytes
+        };
+
+        let mut fresh = crate::Gpu::default();
+        let mut fresh_memory = ConsoleMemory::default();
+        fresh.enable_hardware_renderer(4, Some(device.clone()), None).unwrap();
+        draw(&mut fresh, &mut fresh_memory, &cover(-0.5, BLUE));
+        draw(&mut fresh, &mut fresh_memory, &half);
+        fresh.resources.hardware.as_mut().unwrap().flush(&mut fresh_memory).unwrap();
+        let expected = read(&mut fresh_memory);
+        assert!(expected.as_chunks::<4>().0.iter().any(|p| ColorFormat::Rgba8.decode(p) == [0, 0, 255, 255]), "some of the first draw shows");
+
+        let mut gpu = crate::Gpu::default();
+        let mut memory = ConsoleMemory::default();
+        assert!(gpu.restart_hardware_renderer(&mut memory, 4, false, Some(device.clone()), None).is_err(), "no renderer to restart");
+        gpu.enable_hardware_renderer(2, Some(device.clone()), None).unwrap();
+        draw(&mut gpu, &mut memory, &cover(-0.5, BLUE));
+        let name = gpu.restart_hardware_renderer(&mut memory, 4, false, Some(device), None).unwrap();
+        assert!(name.contains("at 4x"), "{name}");
+        assert_eq!(gpu.scale(), 4);
+        assert!(read(&mut memory).as_chunks::<4>().0.iter().all(|p| ColorFormat::Rgba8.decode(p) == [0, 0, 255, 255]), "the 2x picture came down to memory");
+        draw(&mut gpu, &mut memory, &half);
+        gpu.resources.hardware.as_mut().unwrap().flush(&mut memory).unwrap();
+        assert_eq!(read(&mut memory), expected);
     }
 
     fn target_registers() -> Vec<u32> {
@@ -4795,7 +4852,7 @@ mod tests {
         let mut renderers = vec![("the CPU", Resources::default())];
         #[cfg(feature = "vulkan")]
         if let Ok(hardware) = hardware::Hardware::new() {
-            renderers.push(("the GPU", Resources { hardware: Some(hardware), ..Default::default() }));
+            renderers.push(("the GPU", Resources { hardware: Some(hardware.into()), ..Default::default() }));
         }
         for (renderer, mut resources) in renderers {
             let mut memory = ConsoleMemory::default();
@@ -4987,6 +5044,37 @@ mod tests {
         assert_eq!(texture(Wrap::ClampToEdge).texel(0, -1, 3), white);
     }
 
+    /// point sampling on a texel's edge takes the texel above the edge
+    /// counted from the bottom, as the PICA rounds v before it flips it:
+    /// Etrian Odyssey V's map overlay reads v = 1 as the bottom row.
+    #[test]
+    fn point_samples_on_a_texel_edge_round_up_from_the_bottom() {
+        // rows top to bottom, one texel each
+        let rows: [[u8; 4]; 4] = [[0, 0, 0, 255], [85, 0, 0, 255], [170, 0, 0, 255], [255, 0, 0, 255]];
+        let texture = |wrap: Wrap| BoundTexture {
+            drawn: None,
+            texels: rows.to_vec().into(),
+            linear: false,
+            wrap_s: wrap,
+            wrap_t: wrap,
+            width: 1,
+            height: 4,
+            border: RED,
+            replacement: None,
+            movie: None,
+            levels: 1,
+            lod: Lod::default(),
+        };
+        let row = |index: usize| rows[index].map(|c| c as f32 / 255.0);
+        let repeat = texture(Wrap::Repeat);
+        assert_eq!(repeat.sample(0.0, 0.0), row(3));
+        assert_eq!(repeat.sample(0.0, 0.5), row(1));
+        assert_eq!(repeat.sample(0.0, 0.6), row(1));
+        assert_eq!(repeat.sample(0.0, 1.0), row(3));
+        assert_eq!(texture(Wrap::ClampToEdge).sample(0.0, 1.0), row(0));
+        assert_eq!(texture(Wrap::ClampToBorder).sample(0.0, 1.0), RED);
+    }
+
     /// a texture drawn at half its size samples the half size after it in
     /// memory, when GPUREG_TEXUNIT0_LOD lets it, the nearer size or a blend
     /// of the two, the bias moving the level, on the CPU and the GPU alike.
@@ -5019,7 +5107,7 @@ mod tests {
         let mut renderers = vec![("the CPU", Resources::default())];
         #[cfg(feature = "vulkan")]
         if let Ok(hardware) = hardware::Hardware::new() {
-            renderers.push(("the GPU", Resources { hardware: Some(hardware), ..Default::default() }));
+            renderers.push(("the GPU", Resources { hardware: Some(hardware.into()), ..Default::default() }));
         }
         for (renderer, mut resources) in renderers {
             // 16x16 red, then 8x8 green, A, B, G and R a texel
@@ -5183,7 +5271,7 @@ mod tests {
         };
         let mut software = ConsoleMemory::default();
         let mut gpu = ConsoleMemory::default();
-        let mut resources = Resources { hardware: Some(hardware), ..Default::default() };
+        let mut resources = Resources { hardware: Some(hardware.into()), ..Default::default() };
         let mut differing = 0;
         // one at a time over a cleared buffer, so that every edge shows
         for _ in 0..200 {
@@ -5245,7 +5333,7 @@ mod tests {
         };
         let mut software = ConsoleMemory::default();
         let mut gpu = ConsoleMemory::default();
-        let mut resources = Resources { hardware: Some(hardware), ..Default::default() };
+        let mut resources = Resources { hardware: Some(hardware.into()), ..Default::default() };
         for round in 0..40 {
             let start: Vec<u8> = (0..64 * 4).map(|_| random(256) as u8).collect();
             software.write(COLOR, &start);
@@ -5321,7 +5409,7 @@ mod tests {
             let (bottom, top) = (k as f32 / 4.0 - 1.0, (k + 1) as f32 / 4.0 - 1.0);
             [(-1.0, bottom), (1.0, bottom), (1.0, top), (-1.0, bottom), (1.0, top), (-1.0, top)]
         };
-        let mut resources = Resources { hardware: Some(hardware), ..Default::default() };
+        let mut resources = Resources { hardware: Some(hardware.into()), ..Default::default() };
         for shaded in [false, false, true, true] {
             let mut software = ConsoleMemory::default();
             let mut gpu = ConsoleMemory::default();
@@ -5406,7 +5494,7 @@ mod tests {
             let (bottom, top) = (k as f32 / 4.0 - 1.0, (k + 1) as f32 / 4.0 - 1.0);
             [(-1.0, bottom), (1.0, bottom), (1.0, top), (-1.0, bottom), (1.0, top), (-1.0, top)]
         };
-        let mut resources = Resources { hardware: Some(hardware), ..Default::default() };
+        let mut resources = Resources { hardware: Some(hardware.into()), ..Default::default() };
         let mut software = ConsoleMemory::default();
         let mut gpu = ConsoleMemory::default();
         for memory in [&mut software, &mut gpu] {
@@ -5459,7 +5547,7 @@ mod tests {
         registers[REG_DEPTH_COLOR_MASK] |= 1 << 12;
         let mut memory = ConsoleMemory::default();
         let mut guarded = Guarded(&mut memory, Vec::new(), Vec::new());
-        let mut resources = Resources { hardware: Some(hardware), ..Default::default() };
+        let mut resources = Resources { hardware: Some(hardware.into()), ..Default::default() };
         rasterize_shaded(&registers, &mut guarded, &mut resources, &cover(-0.5, RED));
         // the whole 8 by 8 depth buffer, of four bytes a pixel
         assert_eq!(guarded.1, [(DEPTH, 8 * 8 * 4)]);
@@ -5507,7 +5595,7 @@ mod tests {
         #[cfg(feature = "vulkan")]
         if let Ok(hardware) = hardware::Hardware::new() {
             let mut gpu = ConsoleMemory::default();
-            resources.hardware = Some(hardware);
+            resources.hardware = Some(hardware.into());
             rasterize_shaded(&registers, &mut gpu, &mut resources, &cover(-0.5, RED));
             resources.hardware.as_mut().unwrap().flush(&mut gpu).unwrap();
             assert!(pixels(&mut gpu).iter().all(|&p| p == [143, 32, 64, 255]), "{:?}", pixels(&mut gpu)[0]);
@@ -5546,7 +5634,7 @@ mod tests {
         registers[REG_VIEWPORT_HEIGHT] = float24(4.0);
         let mut memory = ConsoleMemory::default();
         let mut guarded = Guarded(&mut memory, Vec::new());
-        let mut resources = Resources { hardware: Some(hardware), ..Default::default() };
+        let mut resources = Resources { hardware: Some(hardware.into()), ..Default::default() };
         rasterize_shaded(&registers, &mut guarded, &mut resources, &cover(-0.5, RED));
         assert_eq!(guarded.1, [(COLOR, 256)]);
         let fill = [0u8; 256];
@@ -5571,7 +5659,7 @@ mod tests {
         short[REG_DEPTH_COLOR_MASK] |= 1 << 12;
         short[REG_DEPTH_BUFFER_ADDRESS] = 0x5000 >> 3;
         let mut memory = ConsoleMemory::default();
-        let mut resources = Resources { hardware: Some(hardware), ..Default::default() };
+        let mut resources = Resources { hardware: Some(hardware.into()), ..Default::default() };
         rasterize_shaded(&tall, &mut memory, &mut resources, &cover(-0.5, RED));
         let fill = [0u8; 256];
         memory.write(COLOR, &fill);
@@ -5587,6 +5675,7 @@ mod tests {
             input: COLOR,
             output: OUTPUT,
             input_width: 8,
+            input_height: 8,
             output_width: 8,
             output_height: 8,
             copy: (8, 8),
@@ -5616,7 +5705,7 @@ mod tests {
             let Ok(hardware) = hardware::Hardware::new() else { return };
             let mut registers = target_registers();
             sized(&mut registers, 8, 16);
-            let mut resources = Resources { hardware: Some(hardware), ..Default::default() };
+            let mut resources = Resources { hardware: Some(hardware.into()), ..Default::default() };
             rasterize_shaded(&registers, &mut memory, &mut resources, &cover(-0.5, RED));
             let fill = [0u8; 256];
             memory.write(COLOR, &fill);
@@ -5634,6 +5723,7 @@ mod tests {
                 input: COLOR,
                 output: OUTPUT,
                 input_width: 8,
+                input_height: 16,
                 output_width: 8,
                 output_height: 16,
                 copy: (8, 16),
@@ -5667,7 +5757,7 @@ mod tests {
         let mut registers = target_registers();
         sized(&mut registers, 8, 16);
         let mut memory = ConsoleMemory::default();
-        let mut resources = Resources { hardware: Some(hardware), ..Default::default() };
+        let mut resources = Resources { hardware: Some(hardware.into()), ..Default::default() };
         rasterize_shaded(&registers, &mut memory, &mut resources, &cover(-0.5, RED));
         let hardware = resources.hardware.as_mut().unwrap();
         let texture = DrawnTexture { addr: COLOR, width: 8, height: 16, format: ColorFormat::Rgba8 };
@@ -5694,7 +5784,7 @@ mod tests {
         sized(&mut drawing, 16, 16);
         drawing[REG_COLOR_BUFFER_ADDRESS] = BUFFER >> 3;
         let mut memory = ConsoleMemory::default();
-        let mut resources = Resources { hardware: Some(hardware), ..Default::default() };
+        let mut resources = Resources { hardware: Some(hardware.into()), ..Default::default() };
         rasterize_shaded(&drawing, &mut memory, &mut resources, &cover(-0.5, RED));
         resources.hardware.as_mut().unwrap().sync(&mut memory, BUFFER, 16 * 16 * 4).unwrap();
         // the half size after it, green
@@ -5740,7 +5830,7 @@ mod tests {
         sized(&mut wide, 16, 16);
         let narrow = target_registers();
         let mut memory = ConsoleMemory::default();
-        let mut resources = Resources { hardware: Some(hardware), ..Default::default() };
+        let mut resources = Resources { hardware: Some(hardware.into()), ..Default::default() };
         rasterize_shaded(&wide, &mut memory, &mut resources, &cover(-0.5, RED));
         // its first row of tiles, 8 rows of 16 pixels
         let fill = [0u8; 512];
@@ -5752,6 +5842,7 @@ mod tests {
             input: COLOR,
             output: OUTPUT,
             input_width: 16,
+            input_height: 16,
             output_width: 16,
             output_height: 16,
             copy: (16, 16),
@@ -5782,7 +5873,7 @@ mod tests {
         registers[REG_VIEWPORT_HEIGHT] = float24(8.0);
         registers[REG_FRAMEBUFFER_DIMENSIONS] = 8 | (15 << 12) | 1 << 24;
         let mut memory = ConsoleMemory::default();
-        let mut resources = Resources { hardware: Some(hardware), ..Default::default() };
+        let mut resources = Resources { hardware: Some(hardware.into()), ..Default::default() };
         rasterize_shaded(&registers, &mut memory, &mut resources, &cover(-0.5, RED));
         let fill = [0x11u8, 0x22, 0x33, 0x44].repeat(64);
         memory.write(COLOR, &fill);
@@ -5809,7 +5900,7 @@ mod tests {
     fn a_fill_over_part_of_a_drawing_leaves_the_rest_on_the_gpu() {
         let Ok(hardware) = hardware::Hardware::new() else { return };
         let mut memory = ConsoleMemory::default();
-        let mut resources = Resources { hardware: Some(hardware), ..Default::default() };
+        let mut resources = Resources { hardware: Some(hardware.into()), ..Default::default() };
         rasterize_shaded(&target_registers(), &mut memory, &mut resources, &cover(-0.5, RED));
         // a three byte pattern of zeros, as memory held them, over 100 bytes
         let hardware = resources.hardware.as_mut().unwrap();
@@ -5823,6 +5914,59 @@ mod tests {
         memory.read(COLOR, &mut all);
         assert_eq!(all[..100], [0; 100], "the fill stays");
         assert!(all[100..].as_chunks::<4>().0.iter().all(|p| ColorFormat::Rgba8.decode(p) == [255, 0, 0, 255]), "the rest of the drawing comes down");
+    }
+
+    /// point samples on a texel's edge, v = 1 included, take the texel the PICA picks under
+    /// OpenGL ES as on the CPU, at each wrap: Etrian Odyssey V's map overlay reads its icon
+    /// atlas at v = 1 for the transparent bottom row.
+    #[cfg(feature = "gles")]
+    #[test]
+    fn point_samples_on_texel_edges_match_the_cpu_under_gles() {
+        let gles = match gles::Gles::new() {
+            Ok(gles) => gles,
+            Err(error) => {
+                eprintln!("no OpenGL ES here, skipped: {error}");
+                return;
+            }
+        };
+        const TEXTURE: u32 = 0x8_0000;
+        const SIZE: u32 = 8;
+        // REPEAT, CLAMP_TO_EDGE and CLAMP_TO_BORDER, both ways, as GPUREG_TEXUNIT0_PARAM has them
+        const WRAPS: [u32; 3] = [2, 0, 1];
+        let texels: Vec<u8> = (0..SIZE * SIZE * 4).map(|i| (i * 37 + i / 7) as u8 | 1).collect();
+        let mut sampling = target_registers();
+        sampling[REG_TEXTURE_CONFIG] = 1;
+        sampling[REG_TEXTURE0_DIMENSIONS] = SIZE | (SIZE << 16);
+        sampling[REG_TEXTURE0_ADDRESS] = TEXTURE >> 3;
+        sampling[0x0C0] = 0x3 | (0x3 << 16);
+        for stage in [0x0C8, 0x0D0, 0x0D8, 0x0F0, 0x0F8] {
+            sampling[stage] = 0xF | (0xF << 16);
+        }
+        let mut gpu = Resources { hardware: Some(gles.into()), ..Default::default() };
+        let mut gpu_memory = ConsoleMemory::default();
+        gpu_memory.write(TEXTURE, &texels);
+        for wrap in WRAPS {
+            // the border color, opaque blue, where the unit clamps to it
+            sampling[REG_TEXTURE0_BORDER_COLOR] = 0xFF00_0000 | 0xFF << 16;
+            sampling[REG_TEXTURE0_PARAMETERS] = wrap << 8 | wrap << 12;
+            for v in [0.0, 0.125, 0.25, 0.5, 0.875, 1.0] {
+                let mut quad = cover(-0.5, [1.0; 4]);
+                for vertex in &mut quad {
+                    vertex.texcoords[0] = [0.3, v];
+                }
+                let mut cpu_memory = ConsoleMemory::default();
+                cpu_memory.write(TEXTURE, &texels);
+                rasterize_shaded(&sampling, &mut cpu_memory, &mut Resources::default(), &quad);
+                rasterize_shaded(&sampling, &mut gpu_memory, &mut gpu, &quad);
+                gpu.hardware.as_mut().unwrap().flush(&mut gpu_memory).unwrap();
+                let read = |memory: &mut ConsoleMemory| {
+                    let mut pixels = vec![0u8; (SIZE * SIZE * 4) as usize];
+                    memory.read(COLOR, &mut pixels);
+                    pixels
+                };
+                assert_eq!(read(&mut gpu_memory), read(&mut cpu_memory), "wrap {wrap}, v = {v}");
+            }
+        }
     }
 
     /// a texture reaching past the rows of the buffer drawn into it, as its
@@ -5889,7 +6033,7 @@ mod tests {
 
         let mut results = Vec::new();
         for (hardware, back_first) in [(first, false), (second, true)] {
-            let mut resources = Resources { hardware: Some(hardware), ..Default::default() };
+            let mut resources = Resources { hardware: Some(hardware.into()), ..Default::default() };
             let mut memory = ConsoleMemory::default();
             memory.write(COLOR + SIZE * SIZE / 2 * 4, &past);
             for triangle in &triangles {
@@ -5927,13 +6071,14 @@ mod tests {
         registers[REG_VIEWPORT_HEIGHT] = float24(8.0);
         registers[REG_FRAMEBUFFER_DIMENSIONS] = 8 | (15 << 12) | 1 << 24;
         let mut memory = ConsoleMemory::default();
-        let mut resources = Resources { hardware: Some(hardware), ..Default::default() };
+        let mut resources = Resources { hardware: Some(hardware.into()), ..Default::default() };
         rasterize_shaded(&registers, &mut memory, &mut resources, &cover(-0.5, RED));
         let hardware = resources.hardware.as_mut().unwrap();
         let transfer = |input: u32, output: u32| hardware::Transfer {
             input,
             output,
             input_width: 8,
+            input_height: 8,
             output_width: 8,
             output_height: 8,
             copy: (8, 8),
@@ -5969,7 +6114,7 @@ mod tests {
         registers[REG_VIEWPORT_HEIGHT] = float24(8.0);
         registers[REG_FRAMEBUFFER_DIMENSIONS] = 8 | (15 << 12) | 1 << 24;
         let mut memory = ConsoleMemory::default();
-        let mut resources = Resources { hardware: Some(hardware), ..Default::default() };
+        let mut resources = Resources { hardware: Some(hardware.into()), ..Default::default() };
         rasterize_shaded(&registers, &mut memory, &mut resources, &cover(-0.5, RED));
         let hardware = resources.hardware.as_mut().unwrap();
         let size = 8 * 16 * 4;
@@ -5996,7 +6141,7 @@ mod tests {
         registers[REG_VIEWPORT_HEIGHT] = float24(8.0);
         registers[REG_FRAMEBUFFER_DIMENSIONS] = 8 | (15 << 12) | 1 << 24;
         let mut memory = ConsoleMemory::default();
-        let mut resources = Resources { hardware: Some(hardware), ..Default::default() };
+        let mut resources = Resources { hardware: Some(hardware.into()), ..Default::default() };
         rasterize_shaded(&registers, &mut memory, &mut resources, &cover(-0.5, RED));
         let hardware = resources.hardware.as_mut().unwrap();
         assert!(!hardware.pushes_all(), "the draw pushed its bindings");
@@ -6025,7 +6170,7 @@ mod tests {
         ColorFormat::Rgba8.encode([0, 0, 255, 255], &mut pixel);
         let blue: Vec<u8> = (0..64).flat_map(|_| pixel).collect();
         memory.write(COLOR - 256, &blue);
-        let mut resources = Resources { hardware: Some(hardware), ..Default::default() };
+        let mut resources = Resources { hardware: Some(hardware.into()), ..Default::default() };
         rasterize_shaded(&registers, &mut memory, &mut resources, &cover(-0.5, RED));
         Some((memory, resources))
     }
@@ -6051,6 +6196,7 @@ mod tests {
                 input: COLOR - 256,
                 output: OUTPUT,
                 input_width: 8,
+                input_height: 24,
                 output_width: 8,
                 output_height: 24,
                 copy: (8, 24),
@@ -6152,7 +6298,7 @@ mod tests {
                 registers[REG_VIEWPORT_HEIGHT] = float24(8.0);
                 registers[REG_FRAMEBUFFER_DIMENSIONS] = 16 | (15 << 12) | 1 << 24;
                 let mut memory = ConsoleMemory::default();
-                let mut resources = Resources { hardware: Some(hardware), ..Default::default() };
+                let mut resources = Resources { hardware: Some(hardware.into()), ..Default::default() };
                 rasterize_shaded(&registers, &mut memory, &mut resources, &cover(-0.5, RED));
                 // green over part of it, so each rectangle differs
                 let corner: Vec<Vertex> = cover(-0.6, GREEN)
@@ -6209,7 +6355,7 @@ mod tests {
             registers[REG_VIEWPORT_HEIGHT] = float24(8.0);
             registers[REG_FRAMEBUFFER_DIMENSIONS] = 16 | (15 << 12) | 1 << 24;
             let mut memory = ConsoleMemory::default();
-            let mut resources = Resources { hardware: Some(hardware), ..Default::default() };
+            let mut resources = Resources { hardware: Some(hardware.into()), ..Default::default() };
             rasterize_shaded(&registers, &mut memory, &mut resources, &cover(-0.5, RED));
             // green over part of it, so the tiles differ
             let corner: Vec<Vertex> = cover(-0.6, GREEN)
@@ -6247,6 +6393,7 @@ mod tests {
                 input: COLOR,
                 output: COLOR,
                 input_width: 16,
+                input_height: 16,
                 output_width: 8,
                 output_height: 8,
                 copy: (8, 8),
@@ -6285,7 +6432,7 @@ mod tests {
             registers[REG_VIEWPORT_HEIGHT] = float24(16.0);
             registers[REG_FRAMEBUFFER_DIMENSIONS] = 32 | (31 << 12) | 1 << 24;
             let mut memory = ConsoleMemory::default();
-            let mut resources = Resources { hardware: Some(hardware), ..Default::default() };
+            let mut resources = Resources { hardware: Some(hardware.into()), ..Default::default() };
             rasterize_shaded(&registers, &mut memory, &mut resources, &cover(-0.5, [0.0, 0.0, 0.0, 1.0]));
             // a white spot of about 4x4 pixels in the middle
             let spot: Vec<Vertex> = [[-0.125, -0.125], [0.375, -0.125], [-0.125, 0.375]]
@@ -6331,11 +6478,12 @@ mod tests {
         registers[REG_VIEWPORT_HEIGHT] = float24(8.0);
         registers[REG_FRAMEBUFFER_DIMENSIONS] = 8 | (15 << 12) | 1 << 24;
         let mut memory = ConsoleMemory::default();
-        let mut resources = Resources { hardware: Some(hardware), ..Default::default() };
+        let mut resources = Resources { hardware: Some(hardware.into()), ..Default::default() };
         let transfer = hardware::Transfer {
             input: COLOR,
             output: OUTPUT,
             input_width: 8,
+            input_height: 16,
             output_width: 8,
             output_height: 16,
             copy: (8, 16),
@@ -6372,6 +6520,7 @@ mod tests {
             input: COLOR,
             output: OUTPUT,
             input_width: 8,
+            input_height: rows,
             output_width: 8,
             output_height: rows,
             copy: (8, rows),
@@ -6398,7 +6547,7 @@ mod tests {
     fn a_pixel_written_after_a_fill_reaches_the_buffer() {
         for mut memory in [ConsoleMemory::default(), ConsoleMemory::scattered()] {
             let Ok(hardware) = hardware::Hardware::new() else { return };
-            let mut resources = Resources { hardware: Some(hardware), ..Default::default() };
+            let mut resources = Resources { hardware: Some(hardware.into()), ..Default::default() };
             rasterize_shaded(&target_registers(), &mut memory, &mut resources, &cover(-0.5, RED));
             let (mut blue, mut green) = ([0u8; 4], [0u8; 4]);
             ColorFormat::Rgba8.encode([0, 0, 255, 255], &mut blue);
@@ -6421,7 +6570,7 @@ mod tests {
     fn a_drawing_over_a_pixel_past_the_first_group_reaches_memory() {
         for mut memory in [ConsoleMemory::default(), ConsoleMemory::scattered()] {
             let Ok(hardware) = hardware::Hardware::new() else { return };
-            let mut resources = Resources { hardware: Some(hardware), ..Default::default() };
+            let mut resources = Resources { hardware: Some(hardware.into()), ..Default::default() };
             let mut registers = target_registers();
             sized(&mut registers, 64, 64);
             registers[REG_DEPTH_BUFFER_ADDRESS] = 0x8_0000 >> 3;
@@ -6458,7 +6607,7 @@ mod tests {
             ColorFormat::Rgba8.encode([128, 128, 128, 255], &mut gray);
             ColorFormat::Rgba8.encode([0, 255, 0, 255], &mut green);
             memory.write(COLOR, &gray.repeat(128));
-            let mut resources = Resources { hardware: Some(hardware), ..Default::default() };
+            let mut resources = Resources { hardware: Some(hardware.into()), ..Default::default() };
             rasterize_shaded(&registers, &mut memory, &mut resources, &cover(-0.5, RED));
             // a sync of rows it did not draw, which has it look at memory again
             resources.hardware.as_mut().unwrap().sync(&mut memory, COLOR + 256, 256).unwrap();
@@ -6478,7 +6627,7 @@ mod tests {
         for mut memory in [ConsoleMemory::default(), ConsoleMemory::scattered()] {
             let Ok(hardware) = hardware::Hardware::new() else { return };
             let registers = target_registers();
-            let mut resources = Resources { hardware: Some(hardware), ..Default::default() };
+            let mut resources = Resources { hardware: Some(hardware.into()), ..Default::default() };
             rasterize_shaded(&registers, &mut memory, &mut resources, &cover(-0.5, RED));
             memory.write(COLOR, &[0x5A; 16]);
             resources.hardware.as_mut().unwrap().sync(&mut memory, COLOR, 8 * 8 * 4).unwrap();
@@ -6499,7 +6648,7 @@ mod tests {
         let Ok(hardware) = hardware::Hardware::new() else { return };
         let registers = target_registers();
         let mut memory = ConsoleMemory::default();
-        let mut resources = Resources { hardware: Some(hardware), ..Default::default() };
+        let mut resources = Resources { hardware: Some(hardware.into()), ..Default::default() };
         rasterize_shaded(&registers, &mut memory, &mut resources, &cover(-0.5, RED));
         let hardware = resources.hardware.as_mut().unwrap();
         hardware.sync(&mut memory, COLOR, 16).unwrap();
@@ -6604,7 +6753,7 @@ mod tests {
             seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             (seed >> 8) as f32 / (1 << 24) as f32
         };
-        let mut resources = Resources { hardware: Some(hardware), ..Default::default() };
+        let mut resources = Resources { hardware: Some(hardware.into()), ..Default::default() };
         let (mut differing, mut drawn, mut deepest) = (0, 0, 0);
         for case in 0..36 {
             let (topology, cull) = (case % 3, case / 3 % 3);
@@ -6798,7 +6947,7 @@ mod tests {
             decoded.write(0x1400_0000 + at, bytes);
             raw.write(0x1400_0000 + at, bytes);
         }
-        let mut resources = Resources { hardware: Some(hardware), ..Default::default() };
+        let mut resources = Resources { hardware: Some(hardware.into()), ..Default::default() };
         let mut kept = Vec::new();
         for round in 0..6 {
             // a title moving what it draws writes over the arrays
@@ -6903,7 +7052,7 @@ mod tests {
             seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             seed >> 8
         };
-        let mut resources = Resources { hardware: Some(hardware), ..Default::default() };
+        let mut resources = Resources { hardware: Some(hardware.into()), ..Default::default() };
         for (number, case) in cases.iter().enumerate() {
             let nibble = |(ty, count): (u32, u32)| (count - 1) << 2 | ty;
             registers[REG_ATTRIBUTE_FORMAT_LOW] = nibble(case.position) | nibble(case.color) << 4;
@@ -7291,8 +7440,8 @@ mod tests {
         interpreting.set_translates(false, true);
         let mut random = Random(seed);
         let registers = translation_registers();
-        let mut translators = Resources { hardware: Some(translating), ..Default::default() };
-        let mut interpreters = Resources { hardware: Some(interpreting), ..Default::default() };
+        let mut translators = Resources { hardware: Some(translating.into()), ..Default::default() };
+        let mut interpreters = Resources { hardware: Some(interpreting.into()), ..Default::default() };
         let mut drawn = 0;
         for case in 0..cases {
             let (unit, program) = random_unit(&mut random, &program);
@@ -7336,7 +7485,7 @@ mod tests {
         let hardware = |translates: bool| {
             hardware::Hardware::new().ok().map(|mut hardware| {
                 hardware.set_translates(translates, true);
-                Resources { hardware: Some(hardware), ..Default::default() }
+                Resources { hardware: Some(hardware.into()), ..Default::default() }
             })
         };
         let (mut interpreting, mut translating) = (hardware(false), hardware(true));
@@ -7380,11 +7529,11 @@ mod tests {
         translating.set_translates(true, false);
         interpreting.set_translates(false, true);
         placing.set_shades(false);
-        let mut placers = Resources { hardware: Some(placing), ..Default::default() };
+        let mut placers = Resources { hardware: Some(placing.into()), ..Default::default() };
         let mut random = Random(24);
         let registers = translation_registers();
-        let mut translators = Resources { hardware: Some(translating), ..Default::default() };
-        let mut interpreters = Resources { hardware: Some(interpreting), ..Default::default() };
+        let mut translators = Resources { hardware: Some(translating.into()), ..Default::default() };
+        let mut interpreters = Resources { hardware: Some(interpreting.into()), ..Default::default() };
         // a loop around a call to after the end, then an if
         let (unit, _) = random_unit(&mut random, |random| {
             let mut arithmetic = || random.arithmetic();
@@ -7479,8 +7628,8 @@ mod tests {
         let lit = |source: u32| source == 1 || source == 2;
         let chained = |source: u32| source > 6 && source != 0xE;
         let mut random = Random(77);
-        let mut generics = Resources { hardware: Some(generic), ..Default::default() };
-        let mut specializeds = Resources { hardware: Some(specialized), ..Default::default() };
+        let mut generics = Resources { hardware: Some(generic.into()), ..Default::default() };
+        let mut specializeds = Resources { hardware: Some(specialized.into()), ..Default::default() };
         let bytes = (TRANSLATION_SIZE * TRANSLATION_SIZE * 4) as usize;
         let (mut early, mut unlit, mut drawn) = (0, 0, 0);
         let (mut differing, mut dump) = (Vec::new(), Vec::new());
@@ -7661,8 +7810,8 @@ mod tests {
         const TEXTURES: u32 = 0x8_0000;
         const STAGES: [usize; 6] = [0x0C0, 0x0C8, 0x0D0, 0x0D8, 0x0F0, 0x0F8];
         let mut random = Random(91);
-        let mut generics = Resources { hardware: Some(generic), ..Default::default() };
-        let mut specializeds = Resources { hardware: Some(specialized), ..Default::default() };
+        let mut generics = Resources { hardware: Some(generic.into()), ..Default::default() };
+        let mut specializeds = Resources { hardware: Some(specialized.into()), ..Default::default() };
         let bytes = (TRANSLATION_SIZE * TRANSLATION_SIZE * 4) as usize;
         let (mut drawn, mut differing, mut dump) = (0, Vec::new(), [Vec::new(), Vec::new()]);
         for case in 0..200 {
@@ -7743,8 +7892,8 @@ mod tests {
         generic.set_generic(true);
         const TEXTURES: u32 = 0x8_0000;
         let mut random = Random(25);
-        let mut generics = Resources { hardware: Some(generic), ..Default::default() };
-        let mut specializeds = Resources { hardware: Some(specialized), ..Default::default() };
+        let mut generics = Resources { hardware: Some(generic.into()), ..Default::default() };
+        let mut specializeds = Resources { hardware: Some(specialized.into()), ..Default::default() };
         let bytes = (TRANSLATION_SIZE * TRANSLATION_SIZE * 4) as usize;
         let (mut drawn, mut differing) = (0, 0);
         for case in 0..180 {
@@ -7900,8 +8049,8 @@ mod tests {
         };
         translating.set_translates(true, true);
         interpreting.set_translates(false, true);
-        let mut translators = Resources { hardware: Some(translating), ..Default::default() };
-        let mut interpreters = Resources { hardware: Some(interpreting), ..Default::default() };
+        let mut translators = Resources { hardware: Some(translating.into()), ..Default::default() };
+        let mut interpreters = Resources { hardware: Some(interpreting.into()), ..Default::default() };
         let registers = translation_registers();
         let bytes = std::fs::read(path).unwrap();
         let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
@@ -8090,7 +8239,7 @@ mod tests {
         // the drawing back first
         let mut results = Vec::new();
         for (hardware, back_first) in [(first, false), (second, true)] {
-            let mut resources = Resources { hardware: Some(hardware), ..Default::default() };
+            let mut resources = Resources { hardware: Some(hardware.into()), ..Default::default() };
             let mut memory = ConsoleMemory::default();
             for triangle in &triangles {
                 rasterize_shaded(&drawing, &mut memory, &mut resources, triangle);
@@ -8170,7 +8319,7 @@ mod tests {
             // once straight from the buffer, once from a copy of it as before
             for (mut hardware, copies) in [(first, false), (second, true)] {
                 hardware.copies_only = copies;
-                let mut resources = Resources { hardware: Some(hardware), ..Default::default() };
+                let mut resources = Resources { hardware: Some(hardware.into()), ..Default::default() };
                 let mut memory = ConsoleMemory::default();
                 for triangle in &triangles {
                     rasterize_shaded(&drawing, &mut memory, &mut resources, triangle);
@@ -8228,6 +8377,7 @@ mod tests {
             input: TARGET,
             output: OUTPUT,
             input_width: SIZE,
+            input_height: SIZE,
             output_width: SIZE,
             output_height: SIZE,
             copy: (SIZE, SIZE),
@@ -8244,7 +8394,7 @@ mod tests {
             let mut hardware = hardware::Hardware::with_device(std::sync::Arc::new(device), true, None).unwrap();
             hardware.set_twins(true);
             hardware.copies_only = copies;
-            let mut resources = Resources { hardware: Some(hardware), ..Default::default() };
+            let mut resources = Resources { hardware: Some(hardware.into()), ..Default::default() };
             let mut memory = ConsoleMemory::default();
             let pass = |resources: &mut Resources, pass| resources.hardware.as_mut().unwrap().pass = pass;
             rasterize_shaded(&target, &mut memory, &mut resources, &cover(0.0, GREEN));
@@ -8287,7 +8437,7 @@ mod tests {
         let Ok(hardware) = hardware::Hardware::new() else { return };
         const SIZE: u32 = 32;
         const OUTPUT: u32 = 0x10_0000;
-        let mut resources = Resources { hardware: Some(hardware), ..Default::default() };
+        let mut resources = Resources { hardware: Some(hardware.into()), ..Default::default() };
         let mut seed = 7u32;
         let mut random = move || {
             seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
@@ -8330,6 +8480,7 @@ mod tests {
                         input,
                         output: OUTPUT,
                         input_width: SIZE,
+                        input_height: height * scale_y,
                         output_width: width,
                         output_height: height,
                         copy: (width, height),
@@ -8485,7 +8636,7 @@ mod tests {
         const SIZE: u32 = 32;
         const LINEAR: u32 = 0x10_0000;
         const OUTPUT: u32 = 0x18_0000;
-        let mut resources = Resources { hardware: Some(hardware), ..Default::default() };
+        let mut resources = Resources { hardware: Some(hardware.into()), ..Default::default() };
         let mut seed = 13u32;
         let mut random = move || {
             seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
@@ -8530,6 +8681,7 @@ mod tests {
                         input: COLOR,
                         output: LINEAR,
                         input_width: SIZE,
+                        input_height: SIZE,
                         output_width: SIZE,
                         output_height: SIZE,
                         copy: (SIZE, SIZE),
@@ -8580,6 +8732,7 @@ mod tests {
             input: 0x0C_0000,
             output: OUTPUT,
             input_width: SIZE,
+            input_height: SIZE,
             output_width: SIZE,
             output_height: SIZE,
             copy: (SIZE, SIZE),
@@ -8608,7 +8761,7 @@ mod tests {
         const SIZE: u32 = 32;
         const LINEAR: u32 = 0x10_0000;
         const OUTPUT: u32 = 0x18_0000;
-        let mut resources = Resources { hardware: Some(hardware), ..Default::default() };
+        let mut resources = Resources { hardware: Some(hardware.into()), ..Default::default() };
         let mut registers = target_registers();
         registers[REG_VIEWPORT_WIDTH] = float24(SIZE as f32 / 2.0);
         registers[REG_VIEWPORT_HEIGHT] = float24(SIZE as f32 / 2.0);
@@ -8640,6 +8793,7 @@ mod tests {
             input: COLOR,
             output: LINEAR,
             input_width: SIZE,
+            input_height: SIZE,
             output_width: SIZE,
             output_height: SIZE,
             copy: (SIZE, SIZE),
@@ -8685,7 +8839,7 @@ mod tests {
             let mut pictures = Vec::new();
             for mut hardware in [copied, direct] {
                 let scale = hardware.set_scale(scale);
-                let mut resources = Resources { hardware: Some(hardware), ..Default::default() };
+                let mut resources = Resources { hardware: Some(hardware.into()), ..Default::default() };
                 let mut registers = target_registers();
                 registers[REG_VIEWPORT_WIDTH] = float24(SIZE as f32 / 2.0);
                 registers[REG_VIEWPORT_HEIGHT] = float24(SIZE as f32 / 2.0);
@@ -8715,6 +8869,7 @@ mod tests {
                     input: COLOR,
                     output: OUTPUT,
                     input_width: SIZE,
+                    input_height: SIZE,
                     output_width: SIZE,
                     output_height: SIZE,
                     copy: (SIZE, SIZE),
@@ -8789,6 +8944,7 @@ mod tests {
             input: COLOR,
             output: OUTPUT,
             input_width: SIZE,
+            input_height: SIZE,
             output_width: SIZE,
             output_height: SIZE,
             copy: (SIZE, SIZE),
@@ -8805,7 +8961,7 @@ mod tests {
             let device = hardware::own_device().ok()?;
             let mut hardware = hardware::Hardware::with_device(std::sync::Arc::new(device), true, None).unwrap();
             hardware.set_twins(between.is_some());
-            let mut resources = Resources { hardware: Some(hardware), ..Default::default() };
+            let mut resources = Resources { hardware: Some(hardware.into()), ..Default::default() };
             let mut memory = ConsoleMemory::default();
             let pass = |resources: &mut Resources, pass| resources.hardware.as_mut().unwrap().pass = pass;
             rasterize_shaded(&registers, &mut memory, &mut resources, &cover(0.0, BLUE));
@@ -9006,14 +9162,14 @@ mod tests {
         let mut results = Vec::new();
         for immediate in [false, true] {
             let gpu = hardware::Hardware::with_device(device.clone(), true, None).unwrap();
-            let mut resources = Resources { hardware: Some(gpu), ..Default::default() };
+            let mut resources = Resources { hardware: Some(gpu.into()), ..Default::default() };
             let mut memory = ConsoleMemory::default();
             let mut registers = target_registers();
             sized(&mut registers, 16, 16);
             rasterize_shaded(&registers, &mut memory, &mut resources, &cover(-0.9, BLUE));
             let gpu = resources.hardware.as_mut().unwrap();
             let transfer = hardware::Transfer {
-                input: COLOR, output: OUTPUT, input_width: 16, output_width: 16, output_height: 16,
+                input: COLOR, output: OUTPUT, input_width: 16, input_height: 16, output_width: 16, output_height: 16,
                 copy: (16, 16), scale: (1, 1), flip: false, input_linear: false, output_tiled: false,
                 input_format: Rgba8, output_format: Rgba8,
                 keep_alpha: false,
@@ -9062,14 +9218,14 @@ mod tests {
         let mut results = Vec::new();
         for immediate in [false, true] {
             let gpu = hardware::Hardware::with_device(device.clone(), false, None).unwrap();
-            let mut resources = Resources { hardware: Some(gpu), ..Default::default() };
+            let mut resources = Resources { hardware: Some(gpu.into()), ..Default::default() };
             let mut memory = ConsoleMemory::default();
             let mut registers = target_registers();
             sized(&mut registers, 16, 16);
             rasterize_shaded(&registers, &mut memory, &mut resources, &cover(-0.9, BLUE));
             let gpu = resources.hardware.as_mut().unwrap();
             let transfer = hardware::Transfer {
-                input: COLOR, output: OUTPUT, input_width: 16, output_width: 16, output_height: 16,
+                input: COLOR, output: OUTPUT, input_width: 16, input_height: 16, output_width: 16, output_height: 16,
                 copy: (16, 16), scale: (1, 1), flip: false, input_linear: false, output_tiled: false,
                 input_format: Rgba8, output_format: Rgba8,
                 keep_alpha: false,
@@ -9114,7 +9270,7 @@ mod tests {
                 assert_eq!(gpu.set_scale(n), n);
                 gpu.set_half_bottom(half).unwrap();
                 gpu.bottom_draw = true;
-                let mut resources = Resources { hardware: Some(gpu), ..Default::default() };
+                let mut resources = Resources { hardware: Some(gpu.into()), ..Default::default() };
                 let mut memory = ConsoleMemory::default();
                 let mut registers = target_registers();
                 sized(&mut registers, SIZE, SIZE);
@@ -9153,7 +9309,7 @@ mod tests {
                 let gpu = resources.hardware.as_mut().unwrap();
                 assert_eq!(gpu.halved(), if half { 2 } else { 0 }, "color and depth halved at {n}x");
                 let transfer = hardware::Transfer {
-                    input: COLOR, output: OUTPUT, input_width: SIZE, output_width: SIZE, output_height: SIZE,
+                    input: COLOR, output: OUTPUT, input_width: SIZE, input_height: SIZE, output_width: SIZE, output_height: SIZE,
                     copy: (SIZE, SIZE), scale: (1, 1), flip: false, input_linear: false, output_tiled: false,
                     input_format: Rgba8, output_format: Rgba8,
                     keep_alpha: false,
@@ -9202,7 +9358,7 @@ mod tests {
         let mut gpu = hardware::Hardware::with_device(std::sync::Arc::new(device), true, None).unwrap();
         assert_eq!(gpu.set_scale(2), 2);
         gpu.set_half_bottom(true).unwrap();
-        let mut resources = Resources { hardware: Some(gpu), ..Default::default() };
+        let mut resources = Resources { hardware: Some(gpu.into()), ..Default::default() };
         let mut memory = ConsoleMemory::default();
         let mut registers = target_registers();
         sized(&mut registers, SIZE, SIZE);
@@ -9236,7 +9392,7 @@ mod tests {
                 for immediate in [false, true] {
                     let mut gpu = hardware::Hardware::with_device(device.clone(), true, None).unwrap();
                     gpu.set_twins(case == 6);
-                    let mut resources = Resources { hardware: Some(gpu), ..Default::default() };
+                    let mut resources = Resources { hardware: Some(gpu.into()), ..Default::default() };
                     let mut memory = ConsoleMemory::default();
                     let mut registers = target_registers();
                     sized(&mut registers, 16, 16);
@@ -9292,7 +9448,7 @@ mod tests {
                     }
                     if case == 3 || case == 6 {
                         let transfer = hardware::Transfer {
-                            input: COLOR, output: OUTPUT, input_width: 16, output_width: 16, output_height: 16,
+                            input: COLOR, output: OUTPUT, input_width: 16, input_height: 16, output_width: 16, output_height: 16,
                             copy: (16, 16), scale: (1, 1), flip: false, input_linear: false, output_tiled: false,
                             input_format: format, output_format: Rgba8,
                             keep_alpha: false,

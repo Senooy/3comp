@@ -199,15 +199,10 @@ final class SettingsDialog {
                 AlertDialog confirm = new AlertDialog.Builder(activity, p.dialogTheme()).setTitle("Clear shader cache for " + title + "?")
                     .setMessage("Removes compiled GPU shaders for this game. The next play recompiles them, which can cause brief stutters.")
                     .setPositiveButton("Clear", (d, w) -> {
-                        // compiled pipelines, what they were precompiled for, the pipelines a game used, and its vertex programs
-                        String id = GameKey.programId(settings.id).toUpperCase(Locale.ROOT);
-                        long bytes = 0; boolean any = false;
-                        for (String file : new String[] {"pipelines/" + id + ".bin", "pipelines/" + id + ".precompiled", "pipelines/" + id + ".keys", "programs/" + id + ".bin"}) {
-                            File cache = new File(activity.getFilesDir(), "cache/zakuro/" + file);
-                            long length = cache.length();
-                            if (cache.isFile() && cache.delete()) { bytes += length; any = true; }
-                        }
-                        Toast.makeText(activity, any ? "Shader cache cleared (" + (bytes + 1023) / 1024 + " KB)." : "No shader cache to clear.", Toast.LENGTH_SHORT).show();
+                        String said;
+                        try { said = ShaderPrecompile.clearCache(activity, settings.id); }
+                        catch (java.io.IOException e) { said = e.getMessage(); }
+                        Toast.makeText(activity, said, Toast.LENGTH_SHORT).show();
                     }).setNegativeButton("Cancel", null).create(); show(confirm, null, true);
                 Palette.focusCancel(confirm);
             }); addButton(content, shaders);
@@ -237,7 +232,7 @@ final class SettingsDialog {
         content.addView(text("Game name", true));
         EditText name = new EditText(activity); name.setText(settings.name.isEmpty() ? title : settings.name);
         name.setSingleLine(true); name.setTextColor(p.ink); name.setMinHeight(dp(48)); name.setTextSize(17);
-        name.setContentDescription("Game name"); name.setFilters(new InputFilter[]{new InputFilter.LengthFilter(100)}); content.addView(name);
+        name.setContentDescription("Game name"); name.setFilters(new InputFilter[]{new InputFilter.LengthFilter(GameSettings.MAX_NAME_LENGTH)}); content.addView(name);
         String start = snapshot(settings, name.getText().toString().trim());
         BooleanSupplier dirty = () -> resetTouchOnSave || !start.equals(snapshot(settings, name.getText().toString().trim()));
         content.addView(text("Game ID: " + settings.id, true));
@@ -396,16 +391,15 @@ final class SettingsDialog {
             settings.enhancements.clear(); settings.enhancements.addAll(draft.enhancements);
         }).create(); show(dialog, () -> resetLayout[0] || !start.equals(snapshot(draft, draft.name)));
     }
-    private String losslessState() {
-        return LosslessImport.ready(activity.getFilesDir()) ? "Shaders imported. They apply to every game with Frame generation on." : "Not imported yet. Copy Lossless.dll from your own Lossless Scaling folder to this device and choose it here. It is translated on the device and the app keeps no copy of the file.";
-    }
+    private String losslessState() { return LosslessImport.state(activity.getFilesDir()); }
     private Switch toggle(String label, boolean checked) {
         Switch view = new Switch(activity); view.setText(label); view.setTextColor(p.ink); view.setTextSize(16);
         view.setMinHeight(dp(56)); view.setPadding(dp(8), dp(8), dp(8), dp(8)); view.setChecked(checked); focusRing(view);
         view.setThumbTintList(new ColorStateList(new int[][]{new int[]{android.R.attr.state_checked}, new int[]{}}, new int[]{p.accent, p.muted}));
         view.setTrackTintList(new ColorStateList(new int[][]{new int[]{android.R.attr.state_checked}, new int[]{}}, new int[]{0x73000000 | (p.accent & 0xffffff), p.border})); return view;
     }
-    private static String label(String value) {
+    /** A choice's name (also the in-game menu's, for layouts and places). */
+    static String label(String value) {
         switch (value) {
             case "fast_forward": return "Fast forward: faster";
             case "fast_forward_down": return "Fast forward: slower";
@@ -422,6 +416,7 @@ final class SettingsDialog {
             case "top_only": return "Top screen only";
             case "bottom_only": return "Bottom screen only";
             case "one_screen": return "One screen, bottom on demand";
+            case "bottom": return "Bottom middle";
             case "circle_pad": return "Circle Pad";
             case "c_stick": return "C-stick";
             case "cursor": return "Touch cursor";
@@ -443,8 +438,8 @@ final class SettingsDialog {
                 if (checked && rival != null) ((Switch) content.findViewWithTag(rival)).setChecked(false);
             }); content.addView(toggle);
         } else if (setting.key.equals("button_mapping")) {
-            Switch swap = toggle(setting.label, "xbox".equals(value));
-            swap.setOnCheckedChangeListener((button, checked) -> draft.values.put(setting.key, checked ? "xbox" : "nintendo"));
+            Switch swap = toggle(setting.label, draft.swapsFaceButtons());
+            swap.setOnCheckedChangeListener((button, checked) -> draft.swapFaceButtons(checked));
             content.addView(swap);
         } else if (setting.choices != null) {
             Button choose = button(setting.label + " · " + label((String) value));
@@ -464,8 +459,8 @@ final class SettingsDialog {
                 case "frame_cap": values = new float[]{0, 30, 60, 90, 120, 144, 240}; names = new String[]{"Unlimited", "30 FPS", "60 FPS", "90 FPS", "120 FPS", "144 FPS", "240 FPS"}; break;
                 case "fast_forward_max": values = new float[]{2, 3}; names = new String[]{"2×", "3×"}; break;
                 case "speed_limit": values = new float[]{0, 100, 150, 200, 300, 400}; names = new String[]{"Unlimited", "Normal · 100%", "1.5× · 150%", "2× · 200%", "3× · 300%", "4× · 400%"}; break;
-                case "frame_generation_multiplier": values = new float[]{2, 4}; names = new String[]{"2×", "4×"}; break;
-                case "frame_generation_flow": values = new float[]{25, 50, 75, 100}; names = new String[]{"25%", "50%", "75%", "100%"}; break;
+                case "frame_generation_multiplier": values = LosslessImport.MULTIPLIERS; names = LosslessImport.MULTIPLIER_NAMES; break;
+                case "frame_generation_flow": values = LosslessImport.FLOWS; names = LosslessImport.FLOW_NAMES; break;
                 case "region": values = new float[]{-1, 0, 1, 2, 3, 4, 5, 6}; names = new String[]{"Automatic", "Japan", "USA", "Europe", "Australia", "China", "Korea", "Taiwan"}; break;
                 default:
                     values = new float[ConsoleSettings.LANGUAGES.length + 1]; names = new String[values.length];

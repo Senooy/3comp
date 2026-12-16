@@ -20,6 +20,8 @@ import android.widget.*;
 public final class ExaltHome extends Activity {
     /** The installed game's title ID; with none, the page sets a game up. */
     static final String EXTRA_GAME = "emblem_game";
+    /** With no game, the page sets up every game of a folder (BatchSetup) instead of one. */
+    static final String EXTRA_BATCH = "emblem_batch";
     // SetupWizard's pickers use 1, 4, 7, 8 and 9
     // apart from SetupWizard's PICK_ requests: the same activity receives both
     private static final int EXPORT_SAVES = 2, RESTORE_SAVES = 3, IMPORT_AZAHAR = 5, IMPORT_FILE = 6, INSTALL_UPDATE = 11;
@@ -29,6 +31,8 @@ public final class ExaltHome extends Activity {
     private boolean busy;
     /** Setting a game up: the steps' page, in place of the game's. */
     private SetupWizard wizard;
+    /** Setting up a folder of games: its page, in place of the wizard's and the game's. */
+    private BatchSetup batch;
     /** The installed game this page is for, or null while setting one up. */
     private String id;
     private EmblemGames.Entry entry;
@@ -48,7 +52,8 @@ public final class ExaltHome extends Activity {
         look = Glass.look(this);
         // what the player chose before the page was made again (turned, or back from the background)
         if (state != null) wizard = SetupWizard.restore(this, look, state);
-        if (wizard == null && id == null) wizard = new SetupWizard(this, look, null);
+        if (wizard == null && id == null && getIntent().getBooleanExtra(EXTRA_BATCH, false)) batch = new BatchSetup(this, look);
+        if (wizard == null && batch == null && id == null) wizard = new SetupWizard(this, look, null);
         build();
         Work.attach(workPage, pageKey());
     }
@@ -71,6 +76,7 @@ public final class ExaltHome extends Activity {
     @Override protected void onRestart() {
         super.onRestart();
         // back from another page: what changed meanwhile shows
+        if (batch != null) { batch.show(); return; }
         if (wizard != null) { wizard.returned(); return; }
         refresh();
     }
@@ -85,12 +91,12 @@ public final class ExaltHome extends Activity {
 
     private void build() {
         getWindow().setDecorFitsSystemWindows(false);
-        if (wizard != null) {
+        if (wizard != null || batch != null) {
             releaseArt();
             logoView = null; heading = null; status = null; progress = null; actions = null;
             FrameLayout page = new FrameLayout(this);
             wallClock.cover(page, look);
-            page.addView(wizard.view());
+            page.addView(batch != null ? batch.view() : wizard.view());
             setContentView(page);
             hideBars();
             return;
@@ -189,6 +195,7 @@ public final class ExaltHome extends Activity {
 
     @Override protected void onDestroy() {
         Work.detach(workPage); releaseArt();
+        if (batch != null) batch.detach();
         super.onDestroy();
     }
 
@@ -232,10 +239,10 @@ public final class ExaltHome extends Activity {
             else if (!unfinished && !outdated && Exalt.codePending(this, id)) actions.addView(button("Rebuild for these mods (5-15 minutes)", false, v -> rebuild()));
             // the runtime refuses a mod it can't apply whole, so its switches have to be here as well as in the game's menu
             if (!Exalt.list(this, id).isEmpty()) actions.addView(button("Mods", false, v -> chooseMods()));
-            // before a start too: a setting the game can't start with is changed here
-            actions.addView(button("Settings", false, v -> openSettings()));
             if (!unfinished) actions.addView(button("Install an update from a file", false, v -> confirmInstallUpdate()));
-            if (!unfinished && hasInstalledUpdate(id)) actions.addView(button("Remove the update", false, v -> confirmRemoveUpdate()));
+            // a ROM hack made for an update runs only with it (ExaltSetup.removeUpdate refuses)
+            if (!unfinished && hasInstalledUpdate(id) && EmblemGames.requiredUpdate(entry) == 0)
+                actions.addView(button("Remove the update", false, v -> confirmRemoveUpdate()));
             actions.addView(button("Set up the game again", false, v -> { wizard = new SetupWizard(this, look, id); build(); }));
             actions.addView(button("Export in-game saves", false, v -> pickSaves(true)));
             actions.addView(button("Restore in-game saves", false, v -> pickSaves(false)));
@@ -285,7 +292,8 @@ public final class ExaltHome extends Activity {
     void blackScreen() {
         if (!resumed || blackScreen != null || !building()) return;
         getWindow().getDecorView().removeCallbacks(goBlack);
-        blackScreen = BuildScreen.show(this, wizard != null ? wizard.gameName() : name(), shownWork.progress, () -> { blackScreen = null; waitForIdle(); });
+        String building = wizard != null ? wizard.gameName() : batch != null ? BatchSetup.TITLE_WORKING : name();
+        blackScreen = BuildScreen.show(this, building, shownWork.progress, () -> { blackScreen = null; waitForIdle(); });
     }
 
     /** Goes black once nothing was pressed for a while during a build. */
@@ -360,6 +368,7 @@ public final class ExaltHome extends Activity {
 
     /** B or Back: a step back in setup, else out of the page. */
     private void back() {
+        if (batch != null) { if (!batch.back()) games(); return; }
         if (busy) return;
         if (wizard == null) games();
         else if (!wizard.back()) leaveSetup();
@@ -406,16 +415,6 @@ public final class ExaltHome extends Activity {
         }, "exalt-home-mods").start();
     }
 
-    private void openSettings() {
-        try {
-            SettingsDialog.show(this, id, GameImport.active(this, id), name(), false, () -> {
-                status.setText("Settings saved. They apply the next time you play.");
-                refresh();
-            }, null, null, null, null);
-        } catch (Exception e) {
-            status.setText("Settings unavailable: " + e.getMessage());
-        }
-    }
 
     private void useSystemDriver() {
         GameSettings settings = GameSettings.load(this, id);
@@ -518,6 +517,23 @@ public final class ExaltHome extends Activity {
         if (busy) return;
         startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION), request);
+    }
+
+    /** The folder a folder's setup looks through; its permission is kept, so the folder can be read again later. */
+    void pickLibrary() {
+        if (busy) return;
+        try {
+            startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION), BatchSetup.PICK_LIBRARY);
+        } catch (android.content.ActivityNotFoundException e) {
+            Toast.makeText(this, "No file picker is available.", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    /** The one-game setup's page hands over to the folder's. */
+    void openBatch() {
+        startActivity(new Intent(this, ExaltHome.class).putExtra(EXTRA_BATCH, true));
+        finish();
     }
 
     // Azahar's save is a folder, so this picks one: its sdmc folder, or anything down to title/<high>/<low>/data.
@@ -683,7 +699,11 @@ public final class ExaltHome extends Activity {
     private final Work.Page workPage = this::show;
 
     /** Which page this is, as it was opened: a page made again finds its job by it. */
-    private String pageKey() { return String.valueOf(getIntent().getStringExtra(EXTRA_GAME)); }
+    private String pageKey() {
+        // a folder's setup has a page of its own, apart from the one-game setup's (neither has a game)
+        if (getIntent().getBooleanExtra(EXTRA_BATCH, false) && getIntent().getStringExtra(EXTRA_GAME) == null) return "batch";
+        return String.valueOf(getIntent().getStringExtra(EXTRA_GAME));
+    }
 
     private void run(String working, Work.Task task) { run(working, false, task); }
 
@@ -691,7 +711,8 @@ public final class ExaltHome extends Activity {
         // the main thread's own handler, not this page's: the job may outlive the page
         android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
         if (Work.start(workPage, pageKey(), working, main::post, cancellable ? ExaltSetup::nativeSetCancelled : null, task) != null) return;
-        if (wizard != null) wizard.failed(ExaltSetup.BUSY);
+        if (batch != null) batch.finished(ExaltSetup.BUSY);
+        else if (wizard != null) wizard.failed(ExaltSetup.BUSY);
         else status.setText(ExaltSetup.BUSY);
     }
 
@@ -705,17 +726,21 @@ public final class ExaltHome extends Activity {
             if (!busy) {
                 busy = true;
                 getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-                if (wizard != null) wizard.show();
+                if (batch != null) batch.show();
+                else if (wizard != null) wizard.show();
                 else { progress.setVisibility(View.VISIBLE); refresh(); }
                 waitForIdle();
             }
-            if (wizard != null) wizard.working(work.status);
+            if (batch != null) batch.working(work.status);
+            else if (wizard != null) wizard.working(work.status);
             else status.setText(work.status);
             return;
         }
         busy = false;
         if (blackScreen != null) blackScreen.close();
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        // a folder's run says how each game went on its own page (BatchSetup.runAll)
+        if (batch != null) { batch.finished(work.status); return; }
         if (wizard == null) { progress.setVisibility(View.GONE); status.setText(work.status); refresh(); return; }
         if (work.made == null) { wizard.failed(work.status); return; }
         id = work.made; entry = EmblemGames.entry(id);
@@ -837,8 +862,16 @@ public final class ExaltHome extends Activity {
         });
     }
 
+    /** Sets up the ticked games of a folder one after another, with their progress on the folder's page. */
+    void setUpAll(BatchSetup.State state, java.util.List<BatchSetup.Item> items, BatchQueue.Saved queue) {
+        if (busy) return;
+        state.stopping = false;
+        android.content.Context app = getApplicationContext();
+        run("Starting…", true, work -> BatchSetup.runAll(app, state, items, queue, work));
+    }
+
     /** The game is set up whatever happens here: a failure is only said. */
-    private static String precompile(android.content.Context c, String id, ExaltSetup.Ui ui) {
+    static String precompile(android.content.Context c, String id, ExaltSetup.Ui ui) {
         try {
             if (ShaderPrecompile.current(c, id)) return "Its shaders are already precompiled.";
             ui.say("Precompiling shaders…");
@@ -857,6 +890,13 @@ public final class ExaltHome extends Activity {
         if (data.getClipData() != null) for (int i = 0; i < data.getClipData().getItemCount(); i++) uris.add(data.getClipData().getItemAt(i).getUri());
         else if (data.getData() != null) uris.add(data.getData());
         if (uris.isEmpty()) return;
+        if (batch != null) {
+            if (request != BatchSetup.PICK_LIBRARY) return;
+            try { getContentResolver().takePersistableUriPermission(uris.get(0), Intent.FLAG_GRANT_READ_URI_PERMISSION); }
+            catch (SecurityException e) { android.util.Log.w("EmblemDS", "The games folder's permission can't be kept", e); }
+            batch.picked(uris.get(0));
+            return;
+        }
         if (wizard != null) { wizard.picked(request, uris); return; }
         Uri uri = uris.get(0);
         String saves = id;

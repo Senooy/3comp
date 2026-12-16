@@ -71,6 +71,8 @@ final class SetupWizard {
         this.host = host; this.look = look;
         request.expected = expected;
         request.naga = true; // unless the player unticks it
+        // a new game starts on the Default Install Location (the game list's settings)
+        request.toCard = expected == null && GameStorage.newGamesToCard(host);
     }
 
     // ---- what is kept while the page is made again (turned, or back from the background) ----
@@ -321,7 +323,7 @@ final class SetupWizard {
         String blocked = null;
         switch (step) {
             case GAME: blocked = fillGame(); break;
-            case UPDATES: fillUpdates(); break;
+            case UPDATES: blocked = fillUpdates(); break;
             case EXTRAS: blocked = fillExtras(); break;
             case STORAGE: blocked = fillStorage(); break;
             case SUMMARY: fillSummary(); break;
@@ -393,6 +395,11 @@ final class SetupWizard {
             say("Choose your own copy of the game: a decrypted .3ds, .cci or .cia file. 3comp reads which game it is and whether "
                     + "it has been tested.");
             action("Choose the game file", true, v -> host.pickFile(PICK_GAME));
+            if (request.expected == null) {
+                heading("Several games at once");
+                say("Choose the folder your games are in: 3comp finds every game in it and sets up the ones you tick, one after another.");
+                action("Set up a folder of games", v -> host.openBatch());
+            }
             return "no file";
         }
         heading(ExaltSetup.displayName(host, request.rom));
@@ -445,21 +452,30 @@ final class SetupWizard {
 
     private String updateName() { return request.update == null ? null : ExaltSetup.displayName(host, request.update); }
 
-    private void fillUpdates() {
-        if (EmblemGames.base(game) == null) fillUpdate();
+    /** Returns why Continue has to wait, or null. */
+    private String fillUpdates() {
+        boolean required = EmblemGames.requiredUpdate(game) != 0;
+        String blocked = null;
+        if (EmblemGames.base(game) == null || required) blocked = fillUpdate(required);
         else { heading("Game update"); say("None: a ROM hack is made from the game as it was released, so it is set up without an update."); }
         fillDlc();
+        return blocked;
     }
 
-    private void fillUpdate() {
+    /** required: a ROM hack made for an update (EmblemGames.requiredUpdate). Returns why Continue has to wait, or null. */
+    private String fillUpdate(boolean required) {
         boolean kept = installed() && host.hasInstalledUpdate(game.id);
         heading("Game update");
+        if (required) say(EmblemGames.needsUpdate(game) + " Choose that update file (.cia), encrypted or decrypted.");
         if (request.update != null) say("Chosen: " + updateName());
-        else say(kept ? "The game keeps the update it has unless you choose another." : "None chosen: the game is set up as it was released.");
+        else say(kept ? "The game keeps the update it has unless you choose another." : required ? "None chosen yet." : "None chosen: the game is set up as it was released.");
         action(request.update == null ? "Choose an update file (.cia)" : "Choose another update file", v -> host.pickFile(PICK_UPDATE));
-        if (request.update != null) action(kept ? "Keep the installed update" : "Set up without an update", v -> { request.update = null; show(); });
+        if (request.update != null && (kept || !required))
+            action(kept ? "Keep the installed update" : "Set up without an update", v -> { request.update = null; show(); });
+        if (required) return request.update == null && !kept ? "no update" : null;
         String tradeOff = ExaltHome.updateTradeOff(game);
         if (!tradeOff.isEmpty()) notice(tradeOff, WARN);
+        return null;
     }
 
     private void fillDlc() {

@@ -267,7 +267,7 @@ fn draw_glyph(sheet: &mut [u8], cell: u16, glyph: &Glyph) {
 fn bitmap_face() -> Face {
     use crate::services::glyphs::GLYPHS;
 
-    let glyphs = GLYPHS
+    let mut glyphs: Vec<Glyph> = GLYPHS
         .iter()
         .enumerate()
         .map(|(index, rows)| {
@@ -285,7 +285,145 @@ fn bitmap_face() -> Face {
             Glyph { code: 0x20 + index as u16, alpha, left: 0, width: CELL_WIDTH, advance: CHARACTER_WIDTH }
         })
         .collect();
+    add_symbols(&mut glyphs, CHARACTER_WIDTH);
     Face { glyphs, baseline: CELL_HEIGHT - GLYPH_SCALE as u8, advance: CHARACTER_WIDTH }
+}
+
+/// the console font's own symbols that titles write in their text, at the
+/// private-use code points 3dbrew's "System Font" table gives them. no host
+/// font has them, so without these a title prints its unknown character:
+/// Rhythm Heaven Megamix showed "Press ? to hit." for "Press (A) to hit.".
+/// the set is what that title's text uses. the shapes are our own.
+const SYMBOLS: [(u16, Symbol); 13] = [
+    (0xE000, Symbol::Round(b'A')),
+    (0xE001, Symbol::Round(b'B')),
+    (0xE002, Symbol::Round(b'X')),
+    (0xE003, Symbol::Round(b'Y')),
+    (0xE004, Symbol::Shoulder(b'L')),
+    (0xE005, Symbol::Shoulder(b'R')),
+    (0xE006, Symbol::Pad(None)),
+    // the Wii Remote's A button
+    (0xE042, Symbol::Round(b'A')),
+    (0xE073, Symbol::Home),
+    (0xE079, Symbol::Pad(Some(Arm::Up))),
+    (0xE07A, Symbol::Pad(Some(Arm::Down))),
+    (0xE07B, Symbol::Pad(Some(Arm::Left))),
+    (0xE07C, Symbol::Pad(Some(Arm::Right))),
+];
+
+#[derive(Clone, Copy)]
+enum Symbol {
+    /// a face button: its letter cut out of a disc.
+    Round(u8),
+    /// a shoulder button: its letter cut out of a rounded bar.
+    Shoulder(u8),
+    /// the +Control Pad, with the arm pressed drawn solid and the rest light.
+    Pad(Option<Arm>),
+    /// the HOME button: a house.
+    Home,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Arm {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+/// the square every symbol is drawn in, in cell pixels: from about the top
+/// of a capital to the baseline, in both faces.
+const SYMBOL_LEFT: f32 = 1.5;
+const SYMBOL_TOP: f32 = 2.0;
+const SYMBOL_SIZE: f32 = 19.0;
+/// how big a cut-out letter's bitmap pixels are, and how strong the arms of
+/// the +Control Pad that are not pressed are drawn.
+const LETTER_SCALE: f32 = 1.6;
+const PAD_REST: f32 = 0.35;
+/// samples a pixel is split into a side, for smooth edges.
+const SUBSAMPLES: usize = 4;
+
+/// adds the console's symbols to a face's glyphs, kept in order of their
+/// characters as the maps need, each moving the pen on as far as advance.
+fn add_symbols(glyphs: &mut Vec<Glyph>, advance: u8) {
+    glyphs.extend(SYMBOLS.iter().map(|&(code, symbol)| symbol_glyph(code, symbol, advance)));
+    glyphs.sort_unstable_by_key(|glyph| glyph.code);
+}
+
+fn symbol_glyph(code: u16, symbol: Symbol, advance: u8) -> Glyph {
+    let (width, height) = (CELL_WIDTH as usize, CELL_HEIGHT as usize);
+    let mut alpha = vec![0u8; width * height].into_boxed_slice();
+    for y in 0..height {
+        for x in 0..width {
+            let mut sum = 0.0;
+            for sy in 0..SUBSAMPLES {
+                for sx in 0..SUBSAMPLES {
+                    // the point, in units of the symbol's square
+                    let u = (x as f32 + (sx as f32 + 0.5) / SUBSAMPLES as f32 - SYMBOL_LEFT) / SYMBOL_SIZE;
+                    let v = (y as f32 + (sy as f32 + 0.5) / SUBSAMPLES as f32 - SYMBOL_TOP) / SYMBOL_SIZE;
+                    sum += symbol_coverage(symbol, u, v);
+                }
+            }
+            alpha[y * width + x] = (sum / (SUBSAMPLES * SUBSAMPLES) as f32 * 15.0).round() as u8;
+        }
+    }
+    let drawn = (SYMBOL_LEFT + SYMBOL_SIZE).ceil() as u8;
+    Glyph { code, alpha, left: 0, width: drawn, advance: advance.max(drawn) }
+}
+
+/// how strongly a symbol covers the point (u, v) of its square, 0 to 1.
+fn symbol_coverage(symbol: Symbol, u: f32, v: f32) -> f32 {
+    let (x, y) = (u - 0.5, v - 0.5);
+    let inside = |hit: bool| if hit { 1.0 } else { 0.0 };
+    match symbol {
+        Symbol::Round(letter) => inside(x * x + y * y <= 0.25 && !letter_covers(letter, x, y)),
+        Symbol::Shoulder(letter) => inside(in_rounded_box(x, y, 0.5, 0.36, 0.18) && !letter_covers(letter, x, y)),
+        Symbol::Pad(pressed) => {
+            let arm = if y.abs() <= x.abs() { if x < 0.0 { Arm::Left } else { Arm::Right } } else if y < 0.0 { Arm::Up } else { Arm::Down };
+            let on_pad = in_rounded_box(x, y, 0.5, 0.17, 0.05) || in_rounded_box(x, y, 0.17, 0.5, 0.05);
+            match (on_pad, pressed) {
+                (false, _) => 0.0,
+                (true, Some(pressed)) if pressed != arm => PAD_REST,
+                (true, _) => 1.0,
+            }
+        }
+        Symbol::Home => {
+            // a roof over a body with a door cut out
+            let roof = y >= -0.46 && y <= -0.04 && x.abs() <= (y + 0.46) * 1.15;
+            let body = x.abs() <= 0.33 && (-0.04..=0.42).contains(&y);
+            let door = x.abs() <= 0.08 && y >= 0.16;
+            inside((roof || body) && !door)
+        }
+    }
+}
+
+/// whether a point, from the centre of a box of half-width w and half-height
+/// h whose corners are rounded by r, is inside it.
+fn in_rounded_box(x: f32, y: f32, w: f32, h: f32, r: f32) -> bool {
+    let (dx, dy) = ((x.abs() - (w - r)).max(0.0), (y.abs() - (h - r)).max(0.0));
+    x.abs() <= w && y.abs() <= h && dx * dx + dy * dy <= r * r
+}
+
+/// whether the bitmap font's letter, centred on the symbol, covers the point
+/// at (x, y) from the symbol's centre.
+fn letter_covers(letter: u8, x: f32, y: f32) -> bool {
+    use crate::services::glyphs::GLYPHS;
+
+    let rows = &GLYPHS[usize::from(letter - b' ')];
+    let lit = |column: usize, row: usize| rows[row] >> (7 - column) & 1 != 0;
+    let columns: Vec<usize> = (0..8).filter(|&column| (0..8).any(|row| lit(column, row))).collect();
+    let lines: Vec<usize> = (0..8).filter(|&row| (0..8).any(|column| lit(column, row))).collect();
+    let (Some(&first_column), Some(&last_column), Some(&first_row), Some(&last_row)) =
+        (columns.first(), columns.last(), lines.first(), lines.last())
+    else {
+        return false;
+    };
+    // the letter's pixels are LETTER_SCALE cell pixels, a symbol's square
+    // SYMBOL_SIZE of them
+    let pixel = LETTER_SCALE / SYMBOL_SIZE;
+    let column = x / pixel + (first_column + last_column + 1) as f32 / 2.0;
+    let row = y / pixel + (first_row + last_row + 1) as f32 / 2.0;
+    (0.0..8.0).contains(&column) && (0.0..8.0).contains(&row) && lit(column as usize, row as usize)
 }
 
 /// the characters the console's font has, near enough: JIS X 0208's, with
@@ -334,7 +472,7 @@ fn rasterize(data: &[u8]) -> Option<Face> {
     let per_unit = EM / font.units_per_em()?;
     let scale = PxScale::from(font.height_unscaled() * per_unit);
     let (width, height) = (CELL_WIDTH as usize, CELL_HEIGHT as usize);
-    let glyphs: Vec<Glyph> = characters()
+    let mut glyphs: Vec<Glyph> = characters()
         .par_iter()
         .filter_map(|&character| {
             let id = font.glyph_id(character);
@@ -365,6 +503,7 @@ fn rasterize(data: &[u8]) -> Option<Face> {
         return None;
     }
     let advance = (font.h_advance_unscaled(font.glyph_id('\u{3042}')) * per_unit).round().clamp(0.0, 255.0) as u8;
+    add_symbols(&mut glyphs, advance);
     Some(Face { glyphs, baseline: HOST_BASELINE, advance })
 }
 
@@ -589,7 +728,8 @@ mod tests {
 
         assert_eq!(read32(&font, 0), 2, "the status word should say loaded");
         assert_eq!(&font[0x80..0x84], b"CFNU");
-        assert_eq!(read32(&font, FONT_OFFSET + 16), 4, "four sections");
+        // FINF, TGLP, CWDH, and two CMAPs: ASCII in a run, the symbols listed
+        assert_eq!(read32(&font, FONT_OFFSET + 16), 5, "five sections");
         assert_eq!(
             read32(&font, FONT_OFFSET + 12) as usize,
             font.len() - FONT_OFFSET as usize,
@@ -679,5 +819,35 @@ mod tests {
             assert!(lit > 4, "{character} has {lit} pixels drawn");
         }
         assert!(glyph_of(&font, ' ' as u16).is_some());
+    }
+
+    /// the console's button symbols find glyphs of their own with something
+    /// drawn, in the bitmap face and the host's alike, not the '?' a title
+    /// draws for what the font lacks, and no two symbols look the same.
+    #[test]
+    fn the_button_symbols_have_glyphs() {
+        let host = host_face();
+        if host.is_none() {
+            eprintln!("no font for Japanese on this host, only the bitmap face checked");
+        }
+        let bitmap = bitmap_face();
+        for face in std::iter::once(&bitmap).chain(host) {
+            let font = write(BASE, face);
+            let image = |glyph: u16| -> Vec<u8> { (0..CELL_HEIGHT as u16).flat_map(|y| (0..CELL_WIDTH as u16).map(move |x| (x, y))).map(|(x, y)| pixel(&font, glyph, x, y)).collect() };
+            let unknown = image(glyph_of(&font, u16::from(b'?')).unwrap());
+            let mut seen: Vec<(u16, Vec<u8>)> = Vec::new();
+            for (code, _) in SYMBOLS {
+                let glyph = glyph_of(&font, code).unwrap_or_else(|| panic!("no glyph for {code:04X}"));
+                let drawn = image(glyph);
+                let lit = drawn.iter().filter(|&&alpha| alpha != 0).count();
+                assert!(lit > 60, "{code:04X} has {lit} pixels drawn");
+                assert_ne!(drawn, unknown, "{code:04X} looks like '?'");
+                // the Wii Remote's A button is drawn as the 3DS's
+                if let Some((other, _)) = seen.iter().find(|(other, image)| *image == drawn && !matches!((*other, code), (0xE000, 0xE042))) {
+                    panic!("{code:04X} looks like {other:04X}");
+                }
+                seen.push((code, drawn));
+            }
+        }
     }
 }

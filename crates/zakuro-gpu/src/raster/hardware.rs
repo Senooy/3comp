@@ -1647,6 +1647,10 @@ pub(crate) struct Transfer {
     pub(crate) input: u32,
     pub(crate) output: u32,
     pub(crate) input_width: u32,
+    /// the input's rows, of which the copy reads scale.1 for each it writes.
+    /// Only OpenGL ES's transfers read it.
+    #[cfg_attr(not(feature = "gles"), allow(dead_code))]
+    pub(crate) input_height: u32,
     pub(crate) output_width: u32,
     pub(crate) output_height: u32,
     /// the pixels written, width and height.
@@ -7283,6 +7287,7 @@ impl Hardware {
                 input,
                 output,
                 input_width: width,
+                input_height: height,
                 output_width: width,
                 output_height: height,
                 copy: (width, height),

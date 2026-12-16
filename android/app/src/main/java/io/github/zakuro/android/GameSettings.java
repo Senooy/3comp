@@ -45,10 +45,18 @@ final class GameSettings {
     private static Setting number(String group, String key, String label, Object value, float min, float max, String help) {
         return new Setting(group, key, label, value, min, max, null, help);
     }
+    /** Where the bottom screen can go over the top one (popup_place, pip_place), in bridge.rs's INSET_PLACES order. */
+    static final String INSET_PLACES = "bottom|bottom_left|bottom_right|top_left|top_right";
+    /** What drawing through OpenGL ES leaves out, for its setting here and in the game's menu (GameMenus). */
+    static final String GLES_NOTE = "OpenGL ES is for devices whose Vulkan is slow or unreliable. With it, games with enhancements, like Pokémon and Fire Emblem, keep 16:9, 60 fps, No Outlines and the glow and bloom changes, but frame interpolation, the half-resolution bottom screen and HD videos need Vulkan. The resolution can't change while the game runs.";
     static final Setting[] ALL = {
         flag("Display", "half_res_bottom", "Half-res bottom screen", false, "At 2× and 4× resolution, draw the bottom screen at half of it (1× and 2×), which saves GPU time. Does nothing at 1× and 3×. Requires restart."),
         flag("Display", "dual_display", "Bottom screen on second display", false, "Top screen on this display, bottom screen on a connected presentation display. Disconnecting restores the selected layout. Swap screens reverses the routing."),
-        choice("Display", "layout", "Screen layout", "stacked", "stacked|side_by_side|large_top|top_only|bottom_only|one_screen", "Choose how the two screens share the display."),
+        choice("Display", "layout", "Screen layout", "stacked", "stacked|side_by_side|large_top|top_only|bottom_only|one_screen|picture_in_picture", "Choose how the two screens share the display."),
+        number("Display", "popup_size", "One screen: touch screen size (%)", 75, 50, 100, "How tall the bottom screen is when it shows over the top one, as a share of the top screen's height."),
+        choice("Display", "popup_place", "One screen: touch screen place", "bottom", INSET_PLACES, "Where the bottom screen shows over the top one."),
+        number("Display", "pip_size", "Picture in picture: size (%)", 35, 25, 60, "The bottom screen's height over the top one, as a share of the top screen's height."),
+        choice("Display", "pip_place", "Picture in picture: place", "bottom_right", INSET_PLACES, "Where the bottom screen sits over the top one."),
         flag("Display", "swap_screens", "Swap top and bottom screens", false, "Exchange their positions in the selected layout."),
         flag("Display", "external_stretch", "Fill second display", false, "Fill the physical second display independently of the main display. Can change the picture proportions."),
         choice("Display", "orientation", "Display orientation", "landscape", "auto|landscape|portrait", "Automatic follows device rotation. Landscape and Portrait follow the sensor within the selected orientation."),
@@ -78,6 +86,7 @@ final class GameSettings {
         flag("Performance", "warm_vertex_programs", "Warm up vertex programs at launch", true, "Remember the CPU vertex programs this game used and compile them in the background when it starts, so attacks and cutscenes seen before don't stutter. Turn off only to compare. Requires restart."),
         flag("Performance", "warm_pipelines", "Warm up GPU pipelines at launch", true, "Remember the GPU pipelines this game used and create them in the background when it starts. Turn off only to compare. Requires restart."),
         flag("Performance", "custom_driver", "Use selected custom Vulkan driver", false, "Requires an imported ARM64 Android Vulkan driver and packaged native driver support. Restart after changing. Driver compatibility depends on your GPU."),
+        flag("Performance", "gles_renderer", "OpenGL ES renderer", false, GLES_NOTE + " Requires restart."),
         choice("Button mapping", "button_mapping", "Swap A/B and X/Y", "nintendo", "nintendo|xbox", "Swaps the controller's A with B and X with Y, as an Xbox-style layout needs. Buttons you bind yourself below are not swapped."),
         choice("Controls", "left_stick", "Left stick", "circle_pad", "circle_pad|dpad", "Map the physical left stick to the Circle Pad or D-pad."),
         choice("Controls", "right_stick", "Right stick", "c_stick", "c_stick|cursor", "Use the C-stick or move a cursor on the bottom screen."),
@@ -131,7 +140,10 @@ final class GameSettings {
     };
     static final String[] BINDING_TARGETS = {"fast_forward","fast_forward_down","touch_screen","quick_save","quick_load","a","b","x","y","l","r","zl","zr","start","select","up","down","left","right","none","motion_gate"};
     final String id;
+    /** The player's name for the game ("" for none); its key is the game's ID with NAME after it. */
     String name;
+    private static final String NAME = ".name";
+    static final int MAX_NAME_LENGTH = 100;
     String driver = "";
     int resolution;
     boolean textures;
@@ -144,7 +156,7 @@ final class GameSettings {
         // a title ID in either case, as it always took, or a ROM hack's key
         if (id == null || !(id.matches("[0-9A-Fa-f]{16}") || GameKey.valid(id))) throw new IllegalArgumentException("Invalid game ID");
         GameSettings settings = new GameSettings(id);
-        settings.name = prefs.get(id + ".name") instanceof String ? (String) prefs.get(id + ".name") : "";
+        settings.name = prefs.get(id + NAME) instanceof String ? (String) prefs.get(id + NAME) : "";
         Object selectedDriver = prefs.get(id + ".driver");
         if (selectedDriver instanceof String && ((String)selectedDriver).matches("[0-9a-fA-F-]{36}")) settings.driver = (String)selectedDriver;
         Object scale = prefs.get(id + ".resolution");
@@ -169,6 +181,8 @@ final class GameSettings {
         // Launcher and NativeActivity use separate processes, and only the foreground UI edits settings.
         return context.getSharedPreferences("games", Context.MODE_MULTI_PROCESS);
     }
+    /** The name the player gave the game, "" for none (its own name shows). Read without loading its settings. */
+    static String name(Context context, String id) { return preferences(context).getString(id + NAME, "").trim(); }
     static GameSettings load(Context context, String id) {
         GameSettings settings = from(preferences(context).getAll(), id);
         if (Exalt.is(context)) { settings.secondDisplayOnce(context); settings.deviceHudOnce(context); settings.oneScreenOnce(context); settings.newConsoleOnce(context); settings.consoleLanguageOnce(context); }
@@ -273,10 +287,13 @@ final class GameSettings {
         result.controllerBindings.putAll(controllerBindings); result.values.putAll(values); result.enhancements.addAll(enhancements); return result;
     }
     boolean flag(String key) { return Boolean.TRUE.equals(values.get(key)); }
+    /** Whether the controller's A and B, and X and Y, change places (button_mapping "xbox", for an Xbox-style pad). */
+    boolean swapsFaceButtons() { return "xbox".equals(values.get("button_mapping")); }
+    void swapFaceButtons(boolean on) { values.put("button_mapping", on ? "xbox" : "nintendo"); }
     float number(String key) { return ((Number) values.get(key)).floatValue(); }
     void save(Context context) {
         SharedPreferences.Editor edit = preferences(context).edit();
-        edit.putString(id + ".name", name.trim()).putInt(id + ".resolution", resolution).putBoolean(id + ".textures", textures);
+        edit.putString(id + NAME, name.trim()).putInt(id + ".resolution", resolution).putBoolean(id + ".textures", textures);
         edit.putString(id + ".driver", driver);
         for (Setting setting : ALL) {
             String key = id + ".advanced." + setting.key; Object value = setting.normalize(values.get(setting.key));

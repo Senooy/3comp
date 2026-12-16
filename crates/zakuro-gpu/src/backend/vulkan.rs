@@ -872,7 +872,9 @@ impl VulkanPresenter {
         if !right.is_empty() || self.framegen_failed || self.shared.is_none() {
             return None;
         }
-        if self.framegen.as_ref().is_some_and(|made| !made.follows(options)) {
+        // new options, or a picture of a new size: the resolution changed with the game running
+        // (Gpu::restart_hardware_renderer), and a graph only takes the size it was built for
+        if self.framegen.as_ref().is_some_and(|made| !made.follows(options) || !made.fits(&gpu)) {
             self.framegen = None;
         }
         if self.framegen.is_none() {
@@ -895,9 +897,6 @@ impl VulkanPresenter {
             }
         }
         let made = self.framegen.as_mut()?;
-        if !made.fits(&gpu) {
-            return None;
-        }
         match made.tick(gpu) {
             Ok(pictures) if !pictures.is_empty() => Some(pictures),
             Ok(_) => None,

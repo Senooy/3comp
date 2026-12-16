@@ -75,7 +75,8 @@ final class Exalt {
 
     /**
      * Refuses to build, stage or start a ROM hack's cart (GameKey.hack) without the hack. The hack is the layers that
-     * change the game's code: with none switched on, the cart would be its base game over the hack's saves.
+     * change the game's code, by patches or by a module (Supernova Sun's Shop.cro): with none switched on, the cart would
+     * be its base game over the hack's saves.
      */
     static void requireHack(Context c, String id) throws IOException {
         if (!GameKey.hack(id)) return;
@@ -86,10 +87,19 @@ final class Exalt {
                 File[] patches = new File(layer, part).listFiles(File::isFile);
                 if (patches != null && patches.length > 0) return;
             }
+            if (holdsModule(new File(layer, "romfs"))) return;
         }
         EmblemGames.Entry game = EmblemGames.entry(id);
         throw new IOException((game == null ? id : game.name) + " is a ROM hack: it runs only with the hack's own files, and none that change "
                 + "the game's code are switched on. Switch the hack back on in Mods, or set the game up again and add the hack's files in the Extras step.");
+    }
+
+    /** Whether a layer's folder holds a code module anywhere under it (ModLayout.isModule). */
+    private static boolean holdsModule(File folder) {
+        File[] files = folder.listFiles();
+        if (files == null) return false;
+        for (File f : files) if (f.isDirectory() ? holdsModule(f) : ModLayout.isModule(f.getPath().replace(File.separatorChar, '/'))) return true;
+        return false;
     }
 
     private static File dirtyLayers(File home) { return new File(home, ".needs-staging"); }

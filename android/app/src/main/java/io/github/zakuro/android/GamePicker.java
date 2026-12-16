@@ -85,6 +85,8 @@ public final class GamePicker extends Activity implements DisplayManager.Display
     static final String EXTRA_CHOOSE = "emblem_choose";
     /** Opened from a game's icon on the home screen (HomeShortcut): start that game (its title ID). */
     static final String EXTRA_LAUNCH = "emblem_launch";
+    /** With EXTRA_LAUNCH, from the game restarting itself: its process ends first, even though it holds that game. */
+    static final String EXTRA_RESTART = "emblem_restart";
     /** A game starts this long after it is chosen even if the cart's seating never reports back. */
     private static final int SEAT_TIMEOUT_MS = 1200;
 
@@ -158,6 +160,8 @@ public final class GamePicker extends Activity implements DisplayManager.Display
     private LinearLayout listColumn;
     private ScrollView windowScroll;
     private CursorFrame windowCursor, flashCursor;
+    /** The open window's title (the brand on the settings page). */
+    private TextView windowHeading;
     /** What the windows offer for the chosen game (its saves, update, enhancements, driver, mods), and their jobs. */
     private final GameMenus menus = new GameMenus(new GameMenus.Host() {
         @Override public Activity activity() { return GamePicker.this; }
@@ -183,11 +187,15 @@ public final class GamePicker extends Activity implements DisplayManager.Display
     private TextView noteText;
     /** A move waiting to be confirmed: to the card (true) or to internal storage (false); null for none. */
     private Boolean confirmMove;
+    /** Every game's move waiting to be confirmed (the settings page): to the card or to internal storage; null for none. */
+    private Boolean confirmMoveAll;
     private int moveRequest;
     private boolean bPressedHere;
     /** The move's warning is shown (askMove measured), and whether it said the game is running (runMove rechecks). */
     private boolean moveReady, moveWarnedRunning;
     private boolean moving;
+    /** Stop pressed during every game's move: the games after the one moving stay where they are. */
+    private volatile boolean stopMoveAll;
     /** Play the chosen game once the picker shows (its home-screen icon was tapped while another game ran). */
     private String playWhenShown;
     /** The right stick's push on the top view's pane (-1 up .. 1 down; 0 at rest), repeated while held. */
@@ -221,6 +229,8 @@ public final class GamePicker extends Activity implements DisplayManager.Display
         if (Build.VERSION.SDK_INT >= 33) getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
                 android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::back);
         EmblemGames.migrate(this);
+        // a copy of Lossless.dll left by a crash during its import (the menus' imports run while the picker is up)
+        if (savedInstanceState == null) LosslessImport.clean(getFilesDir());
         displayManager = getSystemService(DisplayManager.class);
         displayManager.registerDisplayListener(this, handler);
         boolean choosing = getIntent() != null && getIntent().getBooleanExtra(EXTRA_CHOOSE, false);
@@ -467,7 +477,7 @@ public final class GamePicker extends Activity implements DisplayManager.Display
         if (index == ADD_TILE) key = "add";
         else {
             String id = installedId(index);
-            key = id + (CartArt.extracted(this, id) ? "/art/" : "/set/") + EmblemGames.ALL[index].name;
+            key = id + (CartArt.extracted(this, id) ? "/art/" : "/set/") + EmblemGames.shownName(this, id);
         }
         CartStage.Card card = cards.get(key);
         if (card == null) {
@@ -785,6 +795,18 @@ public final class GamePicker extends Activity implements DisplayManager.Display
                 name -> ConsoleSettings.setName(this, name), () -> true));
     }
 
+    /** The player's name for a game, shown in the picker and on its home-screen icon; an empty one brings back its own. */
+    private void nameGame(String id) {
+        editName(new NameEdit("Game name", EmblemGames.shownName(this, id),
+                new android.text.InputFilter.LengthFilter(GameSettings.MAX_NAME_LENGTH), name -> {
+                    GameSettings s = GameSettings.load(this, id);
+                    s.name = name;
+                    s.save(this);
+                    refreshGrid();
+                    if (window == PickerWindow.OPTIONS) windowHeading.setText(windowTitle(window));
+                }, () -> id.equals(installedId(game))));
+    }
+
     private void editName(NameEdit edit) {
         // The grid may be in a non-focusable Presentation. Give the IME its own window on that display.
         Context c = grid.getContext();
@@ -890,7 +912,7 @@ public final class GamePicker extends Activity implements DisplayManager.Display
             Bitmap art = grid.hasCarts() ? null : tileArt.get(id);
             CartStage.Card cart = grid.hasCarts() ? card(i, grid.labelAspect()) : null;
             if (cart != null) usedCards.add(cart.key);
-            games.put(id, new GameGrid.Item(EmblemGames.ALL[i].name, cart, art, art != null && art.getWidth() <= SMDH_ICON_PX));
+            games.put(id, new GameGrid.Item(EmblemGames.shownName(this, id), cart, art, art != null && art.getWidth() <= SMDH_ICON_PX));
         }
         CartStage.Card addCart = grid.hasCarts() ? card(ADD_TILE, grid.labelAspect()) : null;
         if (addCart != null) usedCards.add(addCart.key);
@@ -973,8 +995,10 @@ public final class GamePicker extends Activity implements DisplayManager.Display
         boolean dlc = version != null && new File(version, GameImport.DLC_PATH).isFile();
         // A flat HOME Menu banner can be a texture sheet; the wordmark is the fallback.
         File model = CartArt.extracted(this, id) ? CartArt.model(this, id) : null;
+        // the player's name for the game goes before the one in its file
+        String own = GameSettings.name(this, id);
         showcase.show(new Showcase.Shown(entry, id, logo, model,
-                info == null ? null : info.get("name"), info == null ? null : info.get("publisher"),
+                !own.isEmpty() ? own : info == null ? null : info.get("name"), info == null ? null : info.get("publisher"),
                 info == null ? null : info.get("product"), where, versionOf(id),
                 EmblemGames.launchFailed(this, id), dlc, Compat.rating(this, entry.id), badges(entry, id, version)));
     }
@@ -1064,6 +1088,15 @@ public final class GamePicker extends Activity implements DisplayManager.Display
         buildWindow();
     }
 
+    /** The title of a window other than the settings page; a game's shows the player's name for it, else its short name. */
+    private String windowTitle(PickerWindow which) {
+        if (which == PickerWindow.CONSOLE) return "Console Settings";
+        if (which == PickerWindow.FOLDER) return chosenFolder().name();
+        String own = GameSettings.name(this, installedId(game));
+        return (which == PickerWindow.OPTIONS ? "Options" : "Mods / Textures") + "  ·  "
+                + (own.isEmpty() ? EmblemGames.shortName(EmblemGames.ALL[game]) : own);
+    }
+
     private void buildWindow() {
         PickerWindow which = window;
         if (!windowAvailable(which)) { closeWindow(); return; }
@@ -1071,11 +1104,8 @@ public final class GamePicker extends Activity implements DisplayManager.Display
         Glass.Content box = new Glass.Content(c);
         box.setBackground(Glass.pane(c, look, Glass.PANEL_RADIUS));
         box.setPadding(dp(c, 18), dp(c, 14), dp(c, 18), dp(c, 12));
-        String title = which == PickerWindow.SETTINGS ? "3comp"
-                : which == PickerWindow.CONSOLE ? "Console Settings"
-                : which == PickerWindow.FOLDER ? chosenFolder().name()
-                : (which == PickerWindow.OPTIONS ? "Options" : "Mods / Textures") + "  ·  " + EmblemGames.shortName(EmblemGames.ALL[game]);
-        TextView heading = which == PickerWindow.SETTINGS ? Glass.brand(c, look) : Glass.label(c, look, title, 20, Glass.SEMIBOLD, look.ink);
+        TextView heading = which == PickerWindow.SETTINGS ? Glass.brand(c, look) : Glass.label(c, look, windowTitle(which), 20, Glass.SEMIBOLD, look.ink);
+        windowHeading = heading;
         heading.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
         heading.setMaxLines(1);
         heading.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -1124,7 +1154,7 @@ public final class GamePicker extends Activity implements DisplayManager.Display
         windowValues.clear();
         consolePage = ConsolePage.MAIN;
         bPressedHere = false;
-        confirmMove = null; note = null;
+        confirmMove = null; confirmMoveAll = null; note = null;
         rows.clear(); rowActions.clear();
         volumeBar = null;
         if (flashCursor == windowCursor) flashCursor = null;
@@ -1181,14 +1211,15 @@ public final class GamePicker extends Activity implements DisplayManager.Display
         }
         if (id != null && menus.fillOptions(lines(context), id)) return;
         if (id != null) {
-            heading(context, "Storage and setup", "picker/icon_storage.png");
+            heading(context, "Game", "picker/icon_storage.png");
             GameStorage.Place place = GameStorage.place(this, id);
             boolean card = GameStorage.card(this) != null;
             // no caption for a game that is ready: only why Play is missing or what happened last time
             String text = ((place == GameStorage.Place.CARD_MISSING ? GameStorage.CARD_OUT + " " : "")
                     + (EmblemGames.setupUnfinished(this, id) ? "Setup didn't finish." : EmblemGames.launchFailed(this, id) ? "It stopped last time." : "")).trim();
             noteText.setText(note == null ? text : text.isEmpty() ? note : note + "\n" + text);
-            action(context, "Saves, setup and settings", () -> openPage(id));
+            action(context, "Rename", () -> nameGame(id));
+            action(context, "Saves, setup and update", () -> openPage(id));
             if (place == GameStorage.Place.INTERNAL && card) action(context, "Move to microSD card", () -> askMove(id, true));
             if (place == GameStorage.Place.CARD) action(context, "Move to Internal Storage", () -> askMove(id, false));
             action(context, "Add icon to launcher", () -> showNote(HomeShortcut.add(this, id)));
@@ -1198,6 +1229,18 @@ public final class GamePicker extends Activity implements DisplayManager.Display
 
     /** The EmblemDS settings page (the gear): what belongs to the app, not to a game. */
     private void fillSettings(Context context) {
+        if (moving) {
+            noteText.setText(note);
+            action(context, "Stop", () -> { stopMoveAll = true; GameStorage.stop = true; note = "Stopping…"; noteText.setText(note); });
+            return;
+        }
+        if (confirmMoveAll != null) {
+            boolean toCard = confirmMoveAll;
+            noteText.setText(note);
+            action(context, toCard ? "Move all to the microSD card" : "Move all to Internal Storage", () -> { if (moveReady) runMoveAll(toCard); });
+            action(context, "Cancel", () -> { confirmMoveAll = null; note = null; refill(); });
+            return;
+        }
         heading(context, "Picker", "picker/icon_grid.png");
         Glass.Theme theme = Glass.theme(this);
         setting(context, "Look", theme == Glass.Theme.SYSTEM ? "follow the system" : theme == Glass.Theme.DARK ? "dark" : "light", this::stepTheme);
@@ -1212,6 +1255,7 @@ public final class GamePicker extends Activity implements DisplayManager.Display
         });
         action(context, "Console Settings", () -> openWindow(PickerWindow.CONSOLE));
         if (menuMusic != null) fillMusic(context);
+        fillGames(context);
         if (ExaltUpdater.available(this)) {
             heading(context, "Updates", "picker/icon_update.png");
             setting(context, "Check for updates on boot", ExaltUpdater.checksAtStart(this) ? "On" : "Off", () -> {
@@ -1229,6 +1273,26 @@ public final class GamePicker extends Activity implements DisplayManager.Display
             EmblemGames.setAutoStart(this, !EmblemGames.autoStart(this));
             fillWindow();
         });
+    }
+
+    /** The settings page's games: setting up a folder of them, where new ones go, and moving all of them. */
+    private void fillGames(Context context) {
+        heading(context, "Games", "picker/icon_storage.png");
+        BatchQueue.Saved left = BatchQueue.load(this);
+        action(context, left == null ? "Set up a folder of games" : "Carry on setting up games (" + left.games.size() + " left)", () -> {
+            if (menus.busy()) { showNote("Wait for the import or restore to finish."); return; }
+            startActivity(new Intent(this, ExaltHome.class).putExtra(ExaltHome.EXTRA_BATCH, true));
+            finish();
+        });
+        boolean card = GameStorage.card(this) != null;
+        setting(context, "Default Install Location", !card ? "Internal storage (no microSD card)" : GameStorage.newGamesToCard(this) ? "microSD card" : "Internal storage", () -> {
+            if (!card) { showNote(GameStorage.NO_CARD); return; }
+            GameStorage.setNewGamesToCard(this, !GameStorage.newGamesToCard(this));
+            fillWindow();
+        });
+        List<String> onInternal = toMove(this, true), onCard = toMove(this, false);
+        if (card && !onInternal.isEmpty()) action(context, "Move all games to the microSD card (" + onInternal.size() + ")", () -> askMoveAll(true));
+        if (!onCard.isEmpty()) action(context, "Move all games to Internal Storage (" + onCard.size() + ")", () -> askMoveAll(false));
     }
 
     /** Console Settings: what a 3DS keeps about its owner and itself, which games read as they start. */
@@ -1682,11 +1746,7 @@ public final class GamePicker extends Activity implements DisplayManager.Display
                     if (!moveWarnedRunning) throw new java.io.IOException(name(id) + " is running now: moving its files ends it. Choose the move again to confirm.");
                     endGame(app);
                 }
-                GameStorage.move(app, id, toCard, (copied, total) -> handler.post(() -> {
-                    String text = String.format(java.util.Locale.ROOT, "Copying… %.1f of %.1f GB", copied / 1e9, total / 1e9);
-                    note = text;
-                    if (noteText != null && moving) noteText.setText(text);
-                }));
+                GameStorage.move(app, id, toCard, moveProgress(""));
                 done = toCard ? "Moved to the microSD card." : "Moved to internal storage.";
             } catch (Exception e) {
                 done = e.getMessage() == null ? e.toString() : e.getMessage();
@@ -1700,6 +1760,121 @@ public final class GamePicker extends Activity implements DisplayManager.Display
                 note = result;
                 refill();
                 showGame();
+            });
+        }, "emblem-move").start();
+    }
+
+    /** A move's progress in the window's note: head (which game, when several move) and how far its copy is. */
+    private GameStorage.Progress moveProgress(String head) {
+        return (copied, total) -> handler.post(() -> {
+            if (stopMoveAll) return; // "Stopping…" stays until the move ends
+            note = head + String.format(java.util.Locale.ROOT, "Copying… %.1f of %.1f GB", copied / 1e9, total / 1e9);
+            if (noteText != null && moving) noteText.setText(note);
+        });
+    }
+
+    /** The games a move of all of them takes: those on the other storage (a card that is out leaves its games out). */
+    private static List<String> toMove(Context c, boolean toCard) {
+        List<String> out = new ArrayList<>();
+        for (String id : EmblemGames.installed(c))
+            if (GameStorage.place(c, id) == (toCard ? GameStorage.Place.INTERNAL : GameStorage.Place.CARD)) out.add(id);
+        return out;
+    }
+
+    /** The question before every game moves: how many, how much, and whether they fit. */
+    private void askMoveAll(boolean toCard) {
+        confirmMoveAll = toCard;
+        moveReady = false;
+        int request = ++moveRequest;
+        note = "Measuring the games' files…";
+        refill();
+        Context app = getApplicationContext();
+        new Thread(() -> {
+            String text;
+            boolean ready = false;
+            try {
+                List<String> games = toMove(app, toCard);
+                long size = 0, largest = 0;
+                for (String id : games) {
+                    long each;
+                    // one that can't be measured can't be moved either: its move says why
+                    try { each = GameStorage.size(app, id); } catch (java.io.IOException unreadable) { Log.w(TAG, "Measuring " + id, unreadable); continue; }
+                    size += each; largest = Math.max(largest, each);
+                }
+                long free = toCard ? GameStorage.cardFree(app) : GameStorage.internalFree(app);
+                text = String.format(java.util.Locale.ROOT, "Moves %d %s (%.1f GB: game files, DLC, textures, HD movies and mods) to %s, which has %.1f GB free. "
+                        + "Code and saves stay on internal storage. The games move one after another; keep 3comp open.",
+                        games.size(), games.size() == 1 ? "game" : "games", size / 1e9, toCard ? "the microSD card" : "internal storage", free / 1e9);
+                if (size + GameImport.margin(largest) > free) text += "\n\nThey don't all fit: the ones that fit are moved, in the game list's order, and the rest are left where they are.";
+                if (runningGame(app) != null) text += "\n\nA game is open: exit it to the game list first.";
+                else ready = !games.isEmpty();
+            } catch (Exception e) {
+                Log.w(TAG, "Measuring the games' files", e);
+                text = e.getMessage() == null ? e.toString() : e.getMessage();
+            }
+            String measured = text;
+            boolean canMove = ready;
+            handler.post(() -> {
+                if (isDestroyed() || isFinishing() || request != moveRequest || confirmMoveAll == null || confirmMoveAll != toCard) return;
+                moveReady = canMove;
+                note = measured;
+                if (noteText != null) noteText.setText(measured);
+            });
+        }, "emblem-measure").start();
+    }
+
+    /**
+     * Moves every game on the other storage, one after another. It holds the setup's workspace the whole time, as
+     * GameRemoval does: no setup or rebuild runs meanwhile, so none installs against a folder that is moving, and this
+     * Stop (GameStorage.stop, read by every move) can't cut short a move a setup makes.
+     */
+    private void runMoveAll(boolean toCard) {
+        moving = true; confirmMoveAll = null; stopMoveAll = false;
+        note = "Starting…";
+        refill();
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        Context app = getApplicationContext();
+        new Thread(() -> {
+            List<String> games = new ArrayList<>(), failed = new ArrayList<>();
+            int moved = 0;
+            String problem = null;
+            ExaltSetup.Workspace job = null;
+            try {
+                job = ExaltSetup.Workspace.begin(new File(app.getFilesDir(), "setup"));
+                if (runningGame(app) != null) problem = "A game is open: exit it to the game list, then try again.";
+                else games = toMove(app, toCard);
+                for (int i = 0; i < games.size() && !stopMoveAll; i++) {
+                    String id = games.get(i), head = "Game " + (i + 1) + " of " + games.size() + "  ·  " + name(id) + "\n";
+                    handler.post(() -> { note = head + "Starting…"; if (noteText != null && moving) noteText.setText(note); });
+                    try {
+                        GameStorage.move(app, id, toCard, moveProgress(head));
+                        moved++;
+                    } catch (Exception e) {
+                        Log.w(TAG, "Moving " + id + (toCard ? " to the card" : " to internal storage"), e);
+                        // stopped: the game is left where it was, and so are the rest
+                        if (stopMoveAll) break;
+                        failed.add(name(id) + ": " + (e.getMessage() == null ? e.toString() : e.getMessage()));
+                    }
+                }
+            } catch (java.io.IOException e) {
+                // a setup or rebuild is running (ExaltSetup.BUSY), or its folder can't be made
+                problem = e.getMessage() == null ? e.toString() : e.getMessage();
+            } finally {
+                if (job != null) job.end();
+            }
+            String done = problem != null ? problem : moved + " of " + games.size() + (games.size() == 1 ? " game" : " games") + " moved to "
+                    + (toCard ? "the microSD card" : "internal storage") + (stopMoveAll ? " (stopped; the rest are where they were)." : ".");
+            if (!failed.isEmpty()) done += "\nNot moved:\n" + String.join("\n", failed);
+            String result = done;
+            handler.post(() -> {
+                moving = false;
+                getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                if (isDestroyed()) return;
+                note = null;
+                refill();
+                showGame();
+                // the settings page keeps its note at the end of a long list: scrolled to, so the outcome is seen
+                showNote(result);
             });
         }, "emblem-move").start();
     }
@@ -1842,7 +2017,7 @@ public final class GamePicker extends Activity implements DisplayManager.Display
     private void back() {
         if (inputLocked() || moving) return;
         sound(MenuSounds.Sound.BACK);
-        if (confirmMove != null) { confirmMove = null; note = null; refill(); }
+        if (confirmMove != null || confirmMoveAll != null) { confirmMove = null; confirmMoveAll = null; note = null; refill(); }
         else if (consolePage != ConsolePage.MAIN) backFromConsolePage();
         else if (window != PickerWindow.NONE) {
             if (!menus.back()) closeWindow();
@@ -1935,6 +2110,7 @@ public final class GamePicker extends Activity implements DisplayManager.Display
         starting = true;
         syncPlayback();
         EmblemGames.setCurrent(this, id);
+        boolean restart = takeRestart(id);
         Intent[] prepared = {null};
         boolean[] cartGone = {false}, opened = {false};
         Runnable openWhenReady = () -> {
@@ -1953,7 +2129,10 @@ public final class GamePicker extends Activity implements DisplayManager.Display
                 return;
             }
             boolean fresh;
-            try { fresh = endOtherGame(app, id); }
+            try {
+                if (restart) endGame(app);
+                fresh = endOtherGame(app, id);
+            }
             catch (java.io.IOException e) {
                 Log.w(TAG, "Ending the game's process to start " + id, e);
                 handler.post(() -> {
@@ -2058,15 +2237,25 @@ public final class GamePicker extends Activity implements DisplayManager.Display
     }
 
     /** Auto-start has no cart animation, but may still have layers to stage. */
+    /** Whether the game asked to start again in a new process (EXTRA_RESTART); it asks once. */
+    private boolean takeRestart(String id) {
+        boolean restart = getIntent() != null && id.equals(getIntent().getStringExtra(EXTRA_RESTART));
+        if (restart) getIntent().removeExtra(EXTRA_RESTART);
+        return restart;
+    }
+
     private void launchNow(String id) {
         if (isFinishing() || isDestroyed() || starting) return;
         waitingForLaunchConsent = false;
         starting = true;
         syncPlayback();
         Context app = getApplicationContext();
+        boolean restart = takeRestart(id);
         new Thread(() -> {
             try {
+                if (restart) endGame(app);
                 Intent intent = prepare(app, id);
+                if (restart) intent.addFlags(GameLaunch.FRESH_TASK);
                 handler.post(() -> open(intent, id, true));
             } catch (Exception e) {
                 Log.w(TAG, "Preparing " + id + " to start", e);

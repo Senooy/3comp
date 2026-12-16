@@ -28,13 +28,26 @@ pub enum Command {
     Layout { layout: crate::settings::Layout, portrait: bool },
     /// The sidebar's Fast Forward choices, from now on.
     FastForward { max: i32, mode: crate::settings::FastForwardMode },
+    /// The size and place of the One screen popup, or of Picture in picture when picture is set, from now on.
+    Inset { picture: bool, size: i32, place: crate::settings::InsetPlace },
+    /// The 3D's resolution (times the console's) and whether the bottom screen is drawn at half of it, from now on.
+    Resolution { scale: u32, half_bottom: bool },
+    /// Swap A/B and X/Y on a controller, and Start skipping Gen 7 cutscenes, from now on.
+    Controls { swap_face_buttons: bool, skip_cutscenes: bool },
 }
+/// The resolutions the app offers, times the console's (GameSettings' resolution).
+const RESOLUTIONS: std::ops::RangeInclusive<u32> = 1..=4;
 
 /// LAYOUT's argument (the bits above the command id): the low 3 index this, and 8 is set for portrait. Game.java's
 /// NATIVE_LAYOUTS has the same order.
-const LAYOUTS: [crate::settings::Layout; 6] = {
+const LAYOUTS: [crate::settings::Layout; 7] = {
     use crate::settings::Layout::*;
-    [Stacked, SideBySide, TopOnly, BottomOnly, LargeTop, OneScreen]
+    [Stacked, SideBySide, TopOnly, BottomOnly, LargeTop, OneScreen, PictureInPicture]
+};
+/// INSET's places (bits 7 to 9 of its argument), in Game.java's INSET_PLACES order.
+const INSET_PLACES: [crate::settings::InsetPlace; 5] = {
+    use crate::settings::InsetPlace::*;
+    [Bottom, BottomLeft, BottomRight, TopLeft, TopRight]
 };
 use crate::input::VirtualInput;
 type SecondTouchPoint = (f32, f32, u32, u32);
@@ -170,6 +183,26 @@ fn decode(command: i32) -> Option<Command> {
         let max = argument & 3;
         let mode = if argument & 4 != 0 { crate::settings::FastForwardMode::Hold } else { crate::settings::FastForwardMode::Toggle };
         return (argument >> 3 == 0 && crate::settings::FAST_FORWARD_LEVELS.contains(&max)).then_some(Command::FastForward { max, mode });
+    }
+    if command & 15 == 12 {
+        // Game.setInset: the size in the low 7 bits, the place in the next 3, then 1 for Picture in picture
+        let argument = command >> 4;
+        let picture = argument & (1 << 10) != 0;
+        let size = argument & 127;
+        let sizes = if picture { crate::settings::PICTURE_SIZES } else { crate::settings::POPUP_SIZES };
+        let place = *INSET_PLACES.get(usize::try_from((argument >> 7) & 7).ok()?)?;
+        return (argument >> 11 == 0 && sizes.contains(&size)).then_some(Command::Inset { picture, size, place });
+    }
+    if command & 15 == 13 {
+        // Game.setResolution: the scale in the low 3 bits, then 1 for a half-resolution bottom screen
+        let argument = u32::try_from(command >> 4).ok()?;
+        let scale = argument & 7;
+        return (argument >> 4 == 0 && RESOLUTIONS.contains(&scale)).then_some(Command::Resolution { scale, half_bottom: argument & 8 != 0 });
+    }
+    if command & 15 == 14 {
+        // Game.useControls: 1 swaps the face buttons, 2 lets Start skip cutscenes
+        let argument = command >> 4;
+        return (argument >> 2 == 0).then_some(Command::Controls { swap_face_buttons: argument & 1 != 0, skip_cutscenes: argument & 2 != 0 });
     }
     if command & 15 == 8 {
         return u16::try_from(command >> 4).ok().filter(|turn| *turn > 0).map(Command::Recall);
@@ -374,12 +407,40 @@ mod tests {
         use crate::settings::Layout;
         assert!(matches!(decode(10), Some(Command::Layout { layout: Layout::Stacked, portrait: false })));
         assert!(matches!(decode(10 | ((8 | 5) << 4)), Some(Command::Layout { layout: Layout::OneScreen, portrait: true })));
-        assert!(decode(10 | (6 << 4)).is_none());
+        assert!(matches!(decode(10 | (6 << 4)), Some(Command::Layout { layout: Layout::PictureInPicture, portrait: false })));
+        assert!(decode(10 | (7 << 4)).is_none());
         assert!(decode(10 | (16 << 4)).is_none());
         use crate::settings::FastForwardMode::{Hold, Toggle};
         assert!(matches!(decode(11 | (3 << 4)), Some(Command::FastForward { max: 3, mode: Toggle })));
         assert!(matches!(decode(11 | ((4 | 2) << 4)), Some(Command::FastForward { max: 2, mode: Hold })));
         assert!(decode(11).is_none() && decode(11 | (1 << 4)).is_none() && decode(11 | ((8 | 3) << 4)).is_none());
+    }
+    #[test]
+    fn inset_command_carries_its_size_and_place() {
+        use crate::settings::InsetPlace;
+        let inset = |picture: bool, size: i32, place: i32| 12 | ((size | place << 7 | i32::from(picture) << 10) << 4);
+        assert!(matches!(decode(inset(false, 90, 1)), Some(Command::Inset { picture: false, size: 90, place: InsetPlace::BottomLeft })));
+        assert!(matches!(decode(inset(true, 25, 4)), Some(Command::Inset { picture: true, size: 25, place: InsetPlace::TopRight })));
+        // each keeps to its own sizes, and there are five places
+        assert!(decode(inset(true, 90, 0)).is_none() && decode(inset(false, 25, 0)).is_none());
+        assert!(decode(inset(false, 75, 5)).is_none() && decode(inset(false, 75, 0) | (1 << 15)).is_none());
+    }
+    #[test]
+    fn resolution_command_carries_its_scale_and_half_bottom() {
+        let resolution = |scale: i32, half: bool| 13 | ((scale | i32::from(half) << 3) << 4);
+        assert!(matches!(decode(resolution(4, true)), Some(Command::Resolution { scale: 4, half_bottom: true })));
+        assert!(matches!(decode(resolution(1, false)), Some(Command::Resolution { scale: 1, half_bottom: false })));
+        // only the offered scales, and nothing past the half-bottom bit
+        assert!(decode(resolution(0, false)).is_none() && decode(resolution(5, false)).is_none());
+        assert!(decode(resolution(2, false) | (1 << 8)).is_none());
+    }
+    #[test]
+    fn controls_command_carries_both_switches() {
+        let controls = |argument: i32| 14 | (argument << 4);
+        assert!(matches!(decode(controls(1)), Some(Command::Controls { swap_face_buttons: true, skip_cutscenes: false })));
+        assert!(matches!(decode(controls(2)), Some(Command::Controls { swap_face_buttons: false, skip_cutscenes: true })));
+        assert!(matches!(decode(controls(0)), Some(Command::Controls { swap_face_buttons: false, skip_cutscenes: false })));
+        assert!(decode(controls(4)).is_none());
     }
     #[test]
     fn second_touch_delivers_an_unpolled_tap_once_when_enabled() {

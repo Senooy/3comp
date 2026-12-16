@@ -135,6 +135,13 @@ impl FrameSkip {
         skipped
     }
 
+    /// A display transfer into `output` was left out by another part (the right eye's draws, right_eye.rs): the screen
+    /// is not swapped to it while it holds an older picture.
+    pub(crate) fn transfer_left_out(&mut self, output: Range<u32>) {
+        self.unfilled.retain(|unfilled| !overlap(unfilled, &output));
+        self.unfilled.push(output);
+    }
+
     /// Whether the buffer a screen is being swapped to missed its picture: the transfer into it was left out.
     pub(crate) fn holds_no_picture(&self, buffer: u32) -> bool {
         self.unfilled.iter().any(|unfilled| unfilled.contains(&buffer))

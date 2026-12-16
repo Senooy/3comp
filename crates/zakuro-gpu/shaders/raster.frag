@@ -156,6 +156,18 @@ vec4 unpack_color(uint value) {
     return unpackUnorm4x8(value);
 }
 
+// a point sample of a flipped image at the texel the PICA picks for v: it
+// rounds v down to a texel counted from the bottom row, then flips that.
+// flipped first, a v on a texel's edge would round into the texel above
+// (Etrian Odyssey V's map overlay samples its icon atlas at v = 1 for the
+// transparent bottom row). the coordinate moves to that texel's middle, at
+// the level of detail the unmoved one gives
+vec4 point_sample(sampler2D image, vec2 at, float v) {
+    float rows = float(textureSize(image, 0).y);
+    vec2 moved = vec2(at.x, (rows - floor(v * rows) - 0.5) / rows);
+    return textureGrad(image, moved, dFdx(at), dFdy(at));
+}
+
 // a texture unit's sample, with v = 0 at the bottom row as the PICA has it
 // and the border color outside the texture where the unit clamps to it
 vec4 sample_unit(uint unit, vec2 uv) {
@@ -176,15 +188,19 @@ vec4 sample_unit(uint unit, vec2 uv) {
     // a texture drawn into the left half of its buffer, squeezed across, reads at the u
     // scale the unit's third word holds, 0 for none
     vec2 at = units[unit].z != 0u ? vec2(st.x * uintBitsToFloat(units[unit].z), st.y) : st;
+    // point sampled both magnified and minified (bits 1 and 2), from a flipped image
+    bool point = units[unit].w == 0u && (config & 6u) == 0u;
     if (unit == 0u) {
-        sampled = texture(texture0, at);
+        sampled = point ? point_sample(texture0, at, uv.y) : texture(texture0, at);
     } else if (unit == 1u) {
-        sampled = texture(texture1, at);
+        sampled = point ? point_sample(texture1, at, uv.y) : texture(texture1, at);
     } else {
-        sampled = texture(texture2, at);
+        sampled = point ? point_sample(texture2, at, uv.y) : texture(texture2, at);
     }
     bool border_s = (wrap_s & 3u) == 1u && (flipped.x < 0.0 || flipped.x >= 1.0);
-    bool border_t = (wrap_t & 3u) == 1u && (flipped.y < 0.0 || flipped.y >= 1.0);
+    // a point sample's v = 1 rounds past the top row, as point_sample has it
+    bool outside_t = point ? uv.y < 0.0 || uv.y >= 1.0 : flipped.y < 0.0 || flipped.y >= 1.0;
+    bool border_t = (wrap_t & 3u) == 1u && outside_t;
     return border_s || border_t ? unpack_color(units[unit].y) : sampled;
 }
 

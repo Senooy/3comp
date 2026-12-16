@@ -8,7 +8,9 @@ macro_rules! choice {
         impl Default for $name { fn default() -> Self { Self::$default } }
     };
 }
-choice!(Layout, Stacked, Stacked, SideBySide, TopOnly, BottomOnly, LargeTop, OneScreen);
+choice!(Layout, Stacked, Stacked, SideBySide, TopOnly, BottomOnly, LargeTop, OneScreen, PictureInPicture);
+// Where the bottom screen goes over the top one (zakuro_gpu::Anchor): the One screen popup and Picture in picture.
+choice!(InsetPlace, Bottom, Bottom, BottomLeft, BottomRight, TopLeft, TopRight);
 choice!(Filter, Smooth, Smooth, Sharp, Pixels);
 choice!(ButtonMapping, Nintendo, Nintendo, Xbox);
 choice!(LeftStick, CirclePad, CirclePad, Dpad);
@@ -97,6 +99,10 @@ impl Binding {
 
 /// The fast-forward levels a player can choose as the top one, as multiples of the game's speed (level 1 is off).
 pub const FAST_FORWARD_LEVELS: std::ops::RangeInclusive<i32> = 2..=3;
+/// The bottom screen's height over the top one, as a percentage of the top screen's (GameSettings.java has the same
+/// bounds): the One screen popup stays big enough to touch, Picture in picture small enough to see past.
+pub const POPUP_SIZES: std::ops::RangeInclusive<i32> = 50..=100;
+pub const PICTURE_SIZES: std::ops::RangeInclusive<i32> = 25..=60;
 /// The on-screen fast-forward button, as a key of `VirtualInput` (TouchControls.FAST_FORWARD_KEY): above every
 /// Android keycode, so no controller sends it.
 pub const TOUCH_FAST_FORWARD_KEY: i32 = 1024;
@@ -149,6 +155,8 @@ pub struct Advanced {
     pub external_stretch: bool,
     pub custom_driver: bool,
     pub hardware_renderer: bool,
+    /// With hardware_renderer, through OpenGL ES rather than Vulkan, for devices whose Vulkan is slow or broken.
+    pub gles_renderer: bool,
     pub gpu_readback: bool,
     pub shader_mode: ShaderMode,
     pub shader_execution: ShaderExecution,
@@ -208,6 +216,12 @@ pub struct Advanced {
     /// (oras_mods::one_screen). None: the top screen, and the bottom one over it while `swap_screens` is set.
     #[serde(skip)]
     pub one_screen_shows: Option<zakuro_gpu::ScreenLayout>,
+    /// The One screen popup's size (`POPUP_SIZES`) and place.
+    pub popup_size: i32,
+    pub popup_place: InsetPlace,
+    /// Picture in picture's size (`PICTURE_SIZES`) and place.
+    pub pip_size: i32,
+    pub pip_place: InsetPlace,
     pub skip_idle_loops: bool,
     #[serde(alias = "recompiled")]
     pub aot: bool,
@@ -273,6 +287,7 @@ impl Default for Advanced {
             external_stretch: false,
             custom_driver: false,
             hardware_renderer: true,
+            gles_renderer: false,
             gpu_readback: false,
             shader_mode: ShaderMode::Auto,
             shader_execution: ShaderExecution::Compiled,
@@ -312,6 +327,10 @@ impl Default for Advanced {
             device_hud: false,
             dock_bottom: false,
             phone_layouts: None,
+            popup_size: 75,
+            popup_place: InsetPlace::Bottom,
+            pip_size: 35,
+            pip_place: InsetPlace::BottomRight,
             one_screen_shows: None,
             skip_idle_loops: true,
             aot: true,
@@ -379,6 +398,7 @@ impl Advanced {
         self.interpolate
             && !self.frame_generation
             && self.hardware_renderer
+            && !self.gles_renderer
             && !self.gpu_readback
             && !(self.dual_display && split && self.swap_screens)
     }
@@ -414,6 +434,8 @@ impl Advanced {
         self.console.sound_output = self.console.sound_output.min(zakuro_core::services::cfg::SOUND_SURROUND);
         self.speed_limit = self.speed_limit.clamp(0, 400);
         self.fast_forward_max = self.fast_forward_max.clamp(*FAST_FORWARD_LEVELS.start(), *FAST_FORWARD_LEVELS.end());
+        self.popup_size = self.popup_size.clamp(*POPUP_SIZES.start(), *POPUP_SIZES.end());
+        self.pip_size = self.pip_size.clamp(*PICTURE_SIZES.start(), *PICTURE_SIZES.end());
         self.frame_cap = self.frame_cap.clamp(0, 240);
         self.enhancements.truncate(64);
         self.enhancements

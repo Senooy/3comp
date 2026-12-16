@@ -30,6 +30,8 @@ $sources += "$repo/android/app/tests/TouchControlsCheck.java"
 $sources += "$repo/android/app/tests/MenuMusicCheck.java"
 $sources += "$repo/android/app/tests/PickerLayoutCheck.java"
 $sources += "$repo/android/app/tests/MiisCheck.java"
+$sources += "$repo/android/app/tests/FolderSetupCheck.java"
+$sources += "$repo/android/app/tests/ModSearchCheck.java"
 & "$JavaHome/bin/javac$exe" --release 11 -classpath $jar -d $classes @sources "$PSScriptRoot/GameSettingsCheck.java" "$PSScriptRoot/SettingsBridgeCheck.java" "$PSScriptRoot/DriverPackageCheck.java"
 if ($LASTEXITCODE -ne 0) { throw 'Java compilation failed' }
 # class name, extra argument, failure text
@@ -52,7 +54,9 @@ $checks = @(
     @('TouchControlsCheck', $null, 'Touch control preset checks failed'),
     @('MenuMusicCheck', $null, 'Menu music checks failed'),
     @('PickerLayoutCheck', $null, 'Picker layout checks failed'),
-    @('MiisCheck', $null, 'Mii import checks failed')
+    @('MiisCheck', $null, 'Mii import checks failed'),
+    @('FolderSetupCheck', $null, 'Folder setup checks failed'),
+    @('ModSearchCheck', $null, 'Mod search checks failed')
 )
 foreach ($c in $checks) {
     & "$JavaHome/bin/java$exe" -cp $cp "io.github.zakuro.android.$($c[0])" @(if ($c[1]) { $c[1] })

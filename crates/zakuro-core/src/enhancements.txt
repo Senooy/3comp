@@ -160,6 +160,22 @@ D3000000 00000000
 00362EDC 00000000
 003759BC E320F000
 D2000000 00000000
+# The v1.5 update's 16:9 (hook at 0x2FE1F0, the same in Legacy) with the code moved: Legacy fills the update's cave
+# (0x53ED4C-0x53EFD0) with code of its own. It sits in the 44 zero bytes left before 0x53F000, which nothing in Legacy
+# loads, calls or points at. Ten words, not twelve: cmp #0x130000 in place of a literal 0x133333, so the projections
+# widened are those of aspect 1.6 to 1.748 (5:3 among them) where the update's are 1.6 to 1.75.
+16:9 | rev5 | 3comp | Draws the top screen's 3D wider for 16:9: set the top screen shape to 16:9 too. Every top-screen camera's 5:3 projection is built 16/15 as wide, so the field keeps its shapes and shows more at the sides. The 2D on the top screen, menus and text boxes, is stretched a little
+0053EFD4 EEB09B41
+0053EFD8 EE18CA90
+0053EFDC E59F1010
+0053EFE0 E04CC001
+0053EFE4 E35C0813
+0053EFE8 3D9F0A02
+0053EFEC 3E688A80
+0053EFF0 E12FFF1E
+0053EFF4 3FCCCCCD
+0053EFF8 3F888889
+002FE1F0 EB090377
 
 = 000400000E4C3200 Pokémon Y Legacy (ROM hack)
 No Outlines | rev5 | community | This removes character outlines without changing game speed.
@@ -168,6 +184,19 @@ D3000000 00000000
 00362EDC 00000000
 003759BC E320F000
 D2000000 00000000
+# X Legacy's 16:9: Y Legacy's code is the same at the hook and the cave.
+16:9 | rev5 | 3comp | Draws the top screen's 3D wider for 16:9: set the top screen shape to 16:9 too. Every top-screen camera's 5:3 projection is built 16/15 as wide, so the field keeps its shapes and shows more at the sides. The 2D on the top screen, menus and text boxes, is stretched a little
+0053EFD4 EEB09B41
+0053EFD8 EE18CA90
+0053EFDC E59F1010
+0053EFE0 E04CC001
+0053EFE4 E35C0813
+0053EFE8 3D9F0A02
+0053EFEC 3E688A80
+0053EFF0 E12FFF1E
+0053EFF4 3FCCCCCD
+0053EFF8 3F888889
+002FE1F0 EB090377
 
 = 000400000008C300 Tomodachi Life (USA)
 60 FPS | rev2 | Hazerou | The game runs faster with it.
@@ -182,9 +211,11 @@ D2000000 00000000
 = 000400000011C400 Pokémon Omega Ruby (USA)
 # 16:9: the camera's perspective setter (fovy s0, aspect s1, near s2, far s3), which every top-screen camera
 # goes through each frame, at 0x315974; the hook stands in for its vmov.f64 d9, d1 at 0x315980 (lr is saved
-# already), the code at 0x579700 (the zeros after the text). Found by watching the field camera's 5:3 being
+# already), the code at 0x5798D0 (the zeros after the text). Found by watching the field camera's 5:3 being
 # written (X's setter, all 24 words the same, branches and literal offsets aside). Assembled with the NDK's clang (--target=armv6k-none-eabi -mfloat-abi=hard -mfpu=vfpv2) and
-# ld.lld -Ttext=0x579700:
+# ld.lld -Ttext=0x5798D0. Alpha Sapphire's code 0x1D0 later: the Ruthless Ruby hack keeps its mart lists at
+# 0x5796B0-0x5797CF of these zeros and its own code from 0x579900, and leaves 0x5797D0-0x5798FF zero (a cave
+# where a mod changed the code is left out):
 #   cave: vmov.f64 d9, d1            @ the instruction the bl replaces
 #         vmov r12, s17              @ the aspect
 #         ldr r1, low
@@ -196,19 +227,19 @@ D2000000 00000000
 #         bx lr
 #   low: .word 0x3FCCCCCD  span: .word 0x00133333  wider: .float 1.0666667
 16:9 | rev3 | 3comp | Draws the top screen's 3D wider for 16:9: set the top screen shape to 16:9 too. Every top-screen camera's 5:3 projection is built 16/15 as wide, so the field keeps its shapes and shows more at the sides. The 2D on the top screen, menus and text boxes, is stretched a little
-00579700 EEB09B41
-00579704 EE18CA90
-00579708 E59F1014
-0057970C E04CC001
-00579710 E59F1010
-00579714 E15C0001
-00579718 3D9F0A03
-0057971C 3E688A80
-00579720 E12FFF1E
-00579724 3FCCCCCD
-00579728 00133333
-0057972C 3F888889
-00315980 EB098F5E
+005798D0 EEB09B41
+005798D4 EE18CA90
+005798D8 E59F1014
+005798DC E04CC001
+005798E0 E59F1010
+005798E4 E15C0001
+005798E8 3D9F0A03
+005798EC 3E688A80
+005798F0 E12FFF1E
+005798F4 3FCCCCCD
+005798F8 00133333
+005798FC 3F888889
+00315980 EB098FD2
 # The same in the v1.4 update: the setter's hook is at 0x315B68, the code at 0x579900 (the zeros after the text).
 16:9 | update 7 | 3comp | Draws the top screen's 3D wider for 16:9: set the top screen shape to 16:9 too. Every top-screen camera's 5:3 projection is built 16/15 as wide, so the field keeps its shapes and shows more at the sides. The 2D on the top screen, menus and text boxes, is stretched a little
 00579900 EEB09B41
@@ -365,6 +396,44 @@ No Outlines | rev0 | community | Version 1.0 only. This removes character outlin
 0041B748 E320F000
 No Outlines | update 2 | community | Version 1.2 update only. This removes character outlines without changing game speed.
 0041CFCC E320F000
+# No ghosting: Ultra Sun's (see there) in Sun and Moon, which share the addresses: the pass at 0x41AB10 on the
+# cartridge (copy 0x34B700, flush 0x523EF4) and 0x41C394 in the v1.2 update (copy 0x34C5BC, flush 0x525CBC).
+No ghosting | rev0 | Awakening-Port | Version 1.0 only. Leaves out the game's bloom, which ghosts behind moving things at resolutions above 1x, and has the GPU lay a light bloom of its own over the 3D in its place.
+0041AB3C E59500E0
+0041AB40 E3500000
+0041AB44 0A000045
+0041AB48 E59F0124
+0041AB4C E5900000
+0041AB50 E59010E0
+0041AB54 E0812081
+0041AB58 E0821201
+0041AB5C E0801101
+0041AB60 E2811048
+0041AB64 E2802FAB
+0041AB68 EB0424E1
+0041AB6C E59F0100
+0041AB70 E5900000
+0041AB74 E590010C
+0041AB78 EBFCC2E0
+0041AB7C EA000037
+No ghosting | update 2 | Awakening-Port | Version 1.2 update only. Leaves out the game's bloom, which ghosts behind moving things at resolutions above 1x, and has the GPU lay a light bloom of its own over the 3D in its place.
+0041C3C0 E59500E0
+0041C3C4 E3500000
+0041C3C8 0A000045
+0041C3CC E59F0124
+0041C3D0 E5900000
+0041C3D4 E59010E0
+0041C3D8 E0812081
+0041C3DC E0821201
+0041C3E0 E0801101
+0041C3E4 E2811048
+0041C3E8 E2802FAB
+0041C3EC EB042632
+0041C3F0 E59F0100
+0041C3F4 E5900000
+0041C3F8 E590010C
+0041C3FC EBFCC06E
+0041C400 EA000037
 60 FPS | rev0 | Reshiban | The whole game runs twice as fast with it.
 D3000000 30000000
 2417E569 00000000
@@ -414,6 +483,44 @@ No Outlines | rev0 | community | Version 1.0 only. This removes character outlin
 0041B748 E320F000
 No Outlines | update 2 | community | Version 1.2 update only. This removes character outlines without changing game speed.
 0041CFCC E320F000
+# No ghosting: Ultra Sun's (see there) in Sun and Moon, which share the addresses: the pass at 0x41AB10 on the
+# cartridge (copy 0x34B700, flush 0x523EF4) and 0x41C394 in the v1.2 update (copy 0x34C5BC, flush 0x525CBC).
+No ghosting | rev0 | Awakening-Port | Version 1.0 only. Leaves out the game's bloom, which ghosts behind moving things at resolutions above 1x, and has the GPU lay a light bloom of its own over the 3D in its place.
+0041AB3C E59500E0
+0041AB40 E3500000
+0041AB44 0A000045
+0041AB48 E59F0124
+0041AB4C E5900000
+0041AB50 E59010E0
+0041AB54 E0812081
+0041AB58 E0821201
+0041AB5C E0801101
+0041AB60 E2811048
+0041AB64 E2802FAB
+0041AB68 EB0424E1
+0041AB6C E59F0100
+0041AB70 E5900000
+0041AB74 E590010C
+0041AB78 EBFCC2E0
+0041AB7C EA000037
+No ghosting | update 2 | Awakening-Port | Version 1.2 update only. Leaves out the game's bloom, which ghosts behind moving things at resolutions above 1x, and has the GPU lay a light bloom of its own over the 3D in its place.
+0041C3C0 E59500E0
+0041C3C4 E3500000
+0041C3C8 0A000045
+0041C3CC E59F0124
+0041C3D0 E5900000
+0041C3D4 E59010E0
+0041C3D8 E0812081
+0041C3DC E0821201
+0041C3E0 E0801101
+0041C3E4 E2811048
+0041C3E8 E2802FAB
+0041C3EC EB042632
+0041C3F0 E59F0100
+0041C3F4 E5900000
+0041C3F8 E590010C
+0041C3FC EBFCC06E
+0041C400 EA000037
 
 = 00040000001B5000 Pokémon Ultra Sun (USA)
 # 16:9: the perspective builder at 0x3622D4 (fovy s0, aspect s1, near s2, far s3; its three callers 0x4C0300,
@@ -473,6 +580,56 @@ No Outlines | rev0 | community | Ultra Sun v1.0 only. This removes character out
 # v1.2 update (title version 2.2.0): the archive's address, checked against the update's code.
 No Outlines | update 2 | community | Version 1.2 update only. This removes character outlines without changing game speed.
 0042FBA4 E320F000
+# No ghosting: the ghosting is BloomRenderPath's bloom (RTTI beside its vtable), its pass at 0x42D67C on the cartridge
+# and 0x42EF6C in the v1.2 update (the update's wrapper at 0x42F33C, a community code made its beq always taken).
+# Past the pass's own checks (the path's state and its targets, so a scene the game draws without a bloom gets none)
+# its body is replaced with what makes the GPU's light bloom instead (enhancements.rs, TONED):
+#   ldr r0, [r5, #0xe0]; cmp r0, #0; beq out   the pass's targets: none, no bloom
+#   ldr r0, =<graphics system>; ldr r0, [r0]   its command list split, as the pass does before its blur
+#   (0x547914, g, g + 0x48 + g[0xe0] * 0x44, g + 0x2AC): the scene's draws go first
+#   ldr r0, =<graphics system>; ldr r0, [r0]; ldr r0, [r0, #0x10c]
+#   bl 0x353E60                                a texture copy of the frame (0x18000000, 256x512 RGBA8) onto itself
+#   b out                                      the pass's own way out
+# read before the pass sets its own target, after which 0x10C holds the bloom's buffer. The copy marks where the GPU
+# lays the light bloom, and changes no byte. Not the player's choice: on whenever the GPU draws above 1x
+# (enhancements.rs). Each build's words made by one script from its own code: the pass's layout checked, the flush,
+# the graphics system's address and the copy (the same 22 words in every build) read from that build.
+No ghosting | rev0 | Awakening-Port | Ultra Sun v1.0 only. Leaves out the game's bloom, which ghosts behind moving things at resolutions above 1x, and has the GPU lay a light bloom of its own over the 3D in its place.
+0042D6A8 E59500E0
+0042D6AC E3500000
+0042D6B0 0A000045
+0042D6B4 E59F0124
+0042D6B8 E5900000
+0042D6BC E59010E0
+0042D6C0 E0812081
+0042D6C4 E0821201
+0042D6C8 E0801101
+0042D6CC E2811048
+0042D6D0 E2802FAB
+0042D6D4 EB04688E
+0042D6D8 E59F0100
+0042D6DC E5900000
+0042D6E0 E590010C
+0042D6E4 EBFC99DD
+0042D6E8 EA000037
+No ghosting | update 2 | Awakening-Port | Version 1.2 update only. Leaves out the game's bloom, which ghosts behind moving things at resolutions above 1x, and has the GPU lay a light bloom of its own over the 3D in its place.
+0042EF98 E59500E0
+0042EF9C E3500000
+0042EFA0 0A000045
+0042EFA4 E59F0124
+0042EFA8 E5900000
+0042EFAC E59010E0
+0042EFB0 E0812081
+0042EFB4 E0821201
+0042EFB8 E0801101
+0042EFBC E2811048
+0042EFC0 E2802FAB
+0042EFC4 EB04698E
+0042EFC8 E59F0100
+0042EFCC E5900000
+0042EFD0 E590010C
+0042EFD4 EBFC9759
+0042EFD8 EA000037
 
 60 FPS | rev0 | Reshiban | The whole game runs twice as fast with it.
 D3000000 30000000
@@ -537,6 +694,43 @@ No Outlines | rev0 | community | Ultra Moon v1.0 only. This removes character ou
 # v1.2 update (title version 2.2.0): the archive's address, checked against the update's code.
 No Outlines | update 2 | community | Version 1.2 update only. This removes character outlines without changing game speed.
 0042FBA8 E320F000
+# No ghosting: Ultra Sun's (see there): the pass at 0x42D680 on the cartridge, its flush 0x54791C; in v1.2 0x42EF70.
+No ghosting | rev0 | Awakening-Port | Ultra Moon v1.0 only. Leaves out the game's bloom, which ghosts behind moving things at resolutions above 1x, and has the GPU lay a light bloom of its own over the 3D in its place.
+0042D6AC E59500E0
+0042D6B0 E3500000
+0042D6B4 0A000045
+0042D6B8 E59F0124
+0042D6BC E5900000
+0042D6C0 E59010E0
+0042D6C4 E0812081
+0042D6C8 E0821201
+0042D6CC E0801101
+0042D6D0 E2811048
+0042D6D4 E2802FAB
+0042D6D8 EB04688F
+0042D6DC E59F0100
+0042D6E0 E5900000
+0042D6E4 E590010C
+0042D6E8 EBFC99DC
+0042D6EC EA000037
+No ghosting | update 2 | Awakening-Port | Version 1.2 update only. Leaves out the game's bloom, which ghosts behind moving things at resolutions above 1x, and has the GPU lay a light bloom of its own over the 3D in its place.
+0042EF9C E59500E0
+0042EFA0 E3500000
+0042EFA4 0A000045
+0042EFA8 E59F0124
+0042EFAC E5900000
+0042EFB0 E59010E0
+0042EFB4 E0812081
+0042EFB8 E0821201
+0042EFBC E0801101
+0042EFC0 E2811048
+0042EFC4 E2802FAB
+0042EFC8 EB04698D
+0042EFCC E59F0100
+0042EFD0 E5900000
+0042EFD4 E590010C
+0042EFD8 EBFC9758
+0042EFDC EA000037
 
 60 FPS | rev0 | Reshiban | The whole game runs twice as fast with it.
 D3000000 30000000

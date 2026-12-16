@@ -12,7 +12,13 @@ import java.io.InputStream;
  * storage and deletes the app's copy. Nothing from the DLL is bundled or downloaded.
  */
 final class LosslessImport {
-    static final String DONE = "Shaders translated and the app's copy of the file deleted. Turn on Frame generation in a game's Performance settings; it needs a Turnip driver.";
+    /** Short enough for a toast's two lines (the in-game menu); the Frame generation switch is next to its button. */
+    static final String DONE = "Lossless.dll imported. The app kept no copy of the file.";
+    /** The choices offered for frame_generation_multiplier and frame_generation_flow (runtime.rs takes 2 or 4, and 25 to 100). */
+    static final float[] MULTIPLIERS = {2, 4}, FLOWS = {25, 50, 75, 100};
+    static final String[] MULTIPLIER_NAMES = {"2×", "4×"}, FLOW_NAMES = {"25%", "50%", "75%", "100%"};
+    /** Told under the 3comp menus' Frame generation switches (the settings dialog has each switch's own help). */
+    static final String HINTS = "4× runs the panel at 120 Hz (2× if Android holds it at 60 Hz). Top screen only; adds input delay, and text can smear. Use a Turnip driver.";
     private static final int SHADERS = 26;
     private static final long MAX_BYTES = 64L << 20;
     private static final String NOT_IT = "Choose Lossless.dll from your own Lossless Scaling folder. Shaders already imported are unchanged.";
@@ -22,6 +28,28 @@ final class LosslessImport {
         String[] shaders = new File(files, "lsfg/spv").list((folder, name) -> name.endsWith(".spv"));
         return shaders != null && shaders.length == SHADERS;
     }
+    static String state(File files) {
+        return ready(files) ? "Shaders imported. They apply to every game with Frame generation on." : "Not imported yet. Copy Lossless.dll from your own Lossless Scaling folder to this device and choose it here. It is translated on the device and the app keeps no copy of the file.";
+    }
+
+    /** Frame generation and Frame interpolation draw the in-between pictures in different ways: only one can run. */
+    static void setFrameGeneration(GameSettings s, boolean on) {
+        s.values.put("frame_generation", on);
+        if (on) s.values.put("interpolate", false);
+    }
+
+    /** Where value is in choices (MULTIPLIERS, FLOWS); -1 for none (a value set over adb). */
+    static int choice(float[] choices, float value) {
+        for (int i = 0; i < choices.length; i++) if (choices[i] == value) return i;
+        return -1;
+    }
+
+    /** value's name among choices, or the number itself for one not among them. */
+    static String name(float[] choices, String[] names, float value) {
+        int at = choice(choices, value);
+        return at >= 0 ? names[at] : String.valueOf(value);
+    }
+
     /** A crash during translation can leave the copy behind; the next launch removes it. */
     static void clean(File files) { new File(files, "lsfg/Lossless.dll").delete(); }
 

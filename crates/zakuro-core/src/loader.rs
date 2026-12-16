@@ -116,10 +116,15 @@ pub fn load(path: impl AsRef<std::path::Path>, mut config: Config) -> Result<Sys
         if !system.cheats.is_empty() {
             log::info!("{} cheats in {}, {on} of them on", system.cheats.len(), path.display());
         }
+        for cheat in system.cheats.iter().filter(|cheat| cheat.enabled) {
+            if let Some(why) = &cheat.unsupported {
+                log::warn!("cheat {} is on but never runs: {why}", cheat.name);
+            }
+        }
     }
     let build = crate::enhancements::build(&title);
     let on = system.config.enhancements.get(&title.program_id()).cloned().unwrap_or_default();
-    let enhancements = crate::enhancements::cheats(title.program_id(), &build, &on);
+    let enhancements = crate::enhancements::cheats(title.program_id(), &build, &on, system.config.resolution);
     if !enhancements.is_empty() {
         let on: Vec<&str> = enhancements.iter().filter(|cheat| cheat.enabled).map(|cheat| cheat.name.as_str()).collect();
         log::info!("{} enhancements for this build, {build}, on: {}", enhancements.len(), if on.is_empty() { "none".to_owned() } else { on.join(", ") });
@@ -129,6 +134,7 @@ pub fn load(path: impl AsRef<std::path::Path>, mut config: Config) -> Result<Sys
     system.gpu.set_squeezed(crate::enhancements::squeezed(title.program_id(), &build));
     system.gpu.set_held(crate::enhancements::held(title.program_id(), &build));
     system.gpu.set_dead_colors(crate::enhancements::dead_colors(title.program_id(), &build));
+    system.gpu.skip_unshown_right_eye = !crate::enhancements::right_eye_drawn(title.program_id());
     system.memory = memory::Memory::new(system.config.new3ds, app_bytes);
     system.kernel = crate::kernel::Kernel::new(
         title.program_id(),
@@ -236,12 +242,16 @@ pub fn load(path: impl AsRef<std::path::Path>, mut config: Config) -> Result<Sys
     let mut on_gpu = false;
     if system.config.hardware_renderer {
         system.gpu.set_half_res_bottom(system.config.half_res_bottom);
-        match system.gpu.enable_hardware_renderer(system.config.resolution, system.config.device.clone(), Some(title.program_id())) {
+        let (enabled, api) = match system.config.gles {
+            true => (enable_gles(&mut system.gpu, system.config.resolution), "OpenGL ES"),
+            false => (system.gpu.enable_hardware_renderer(system.config.resolution, system.config.device.clone(), Some(title.program_id())), "Vulkan"),
+        };
+        match enabled {
             Ok(name) => {
-                log::info!("drawing on {name} through Vulkan");
+                log::info!("drawing on {name} through {api}");
                 on_gpu = true;
             }
-            Err(error) => log::warn!("{error}, drawing in software"),
+            Err(error) => log::warn!("{error}, {api} could not start, drawing in software"),
         }
     }
     if system.config.interpolate {
@@ -796,4 +806,15 @@ mod tests {
         assert!(!system.cheats.iter().find(|cheat| cheat.builtin).unwrap().enabled);
         std::fs::remove_file(game).unwrap();
     }
+}
+
+/// draws through OpenGL ES, when this build has the renderer.
+#[cfg(feature = "gles")]
+fn enable_gles(gpu: &mut zakuro_gpu::Gpu, scale: u32) -> Result<String, String> {
+    gpu.enable_gles_renderer(scale)
+}
+
+#[cfg(not(feature = "gles"))]
+fn enable_gles(_gpu: &mut zakuro_gpu::Gpu, _scale: u32) -> Result<String, String> {
+    Err("this build has no OpenGL ES renderer".into())
 }

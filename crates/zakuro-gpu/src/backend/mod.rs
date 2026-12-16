@@ -198,9 +198,62 @@ pub enum ScreenLayout {
     /// the top screen big, the bottom one small at its lower right.
     LargeTop,
     /// the top screen alone, filling the window, with the bottom screen shown
-    /// over its lower middle while bottom is set (a popup the player opens to
-    /// touch it). the bottom screen takes touch only while it shows.
-    OneScreen { bottom: bool },
+    /// over it where inset puts it while bottom is set (a popup the player
+    /// opens to touch it). the bottom screen takes touch only while it shows.
+    OneScreen { bottom: bool, inset: Inset },
+    /// the top screen filling the window and the bottom screen always over it,
+    /// small, where inset puts it, with no veil: both stay in play.
+    PictureInPicture { inset: Inset },
+}
+
+/// where the bottom screen goes when it is drawn over the top one, and how big.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Inset {
+    /// its height as a percentage of the top screen's (its width keeps the
+    /// bottom screen's 4:3).
+    pub percent: u8,
+    pub anchor: Anchor,
+}
+
+/// the edge or corner of the top screen the inset touches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Anchor {
+    /// centred on the lower edge.
+    #[default]
+    Bottom,
+    BottomLeft,
+    BottomRight,
+    TopLeft,
+    TopRight,
+}
+
+impl Inset {
+    /// the one-screen popup until the player picks another place: big enough
+    /// to touch comfortably on a phone, leaving the top screen's edges in view.
+    pub const POPUP: Inset = Inset { percent: 75, anchor: Anchor::Bottom };
+    /// picture in picture until the player picks another place: a corner,
+    /// small enough to leave most of the top screen in view.
+    pub const PICTURE: Inset = Inset { percent: 35, anchor: Anchor::BottomRight };
+
+    /// where it goes over a top screen top_w by 240 at the console's
+    /// resolution scaled by scale, in that scaled space; a whole number of
+    /// the console's pixels when integer is set.
+    fn place(self, top_w: f32, scale: f32, integer: bool) -> Viewport {
+        let share = f32::from(self.percent) / 100.0 * scale;
+        let small = if integer && share >= 1.0 { share.floor() } else { share };
+        let (width, height) = (320.0 * small, 240.0 * small);
+        let (top_width, top_height) = (top_w * scale, 240.0 * scale);
+        let x = match self.anchor {
+            Anchor::Bottom => (top_width - width) / 2.0,
+            Anchor::BottomLeft | Anchor::TopLeft => 0.0,
+            Anchor::BottomRight | Anchor::TopRight => top_width - width,
+        };
+        let y = match self.anchor {
+            Anchor::TopLeft | Anchor::TopRight => 0.0,
+            Anchor::Bottom | Anchor::BottomLeft | Anchor::BottomRight => top_height - height,
+        };
+        Viewport { x: if integer { x.floor() } else { x }, y, width, height }
+    }
 }
 
 /// the Orientation of both screens. north is up
@@ -254,9 +307,16 @@ impl ScreenFilter {
 }
 
 impl ScreenLayout {
-    /// whether the bottom screen floats over the top one.
+    /// the one-screen layout with its popup at the usual place, open while
+    /// bottom is set.
+    pub const fn one_screen(bottom: bool) -> Self {
+        ScreenLayout::OneScreen { bottom, inset: Inset::POPUP }
+    }
+
+    /// whether the bottom screen floats over the top one as a popup, which
+    /// veils the top screen and goes away at a touch beside it.
     pub fn floats_bottom(self) -> bool {
-        self == ScreenLayout::OneScreen { bottom: true }
+        matches!(self, ScreenLayout::OneScreen { bottom: true, .. })
     }
 
     /// the size the screens take up together at the console's resolution,
@@ -270,7 +330,7 @@ impl ScreenLayout {
         match self {
             ScreenLayout::Stacked => (top_width.max(320.0), 480.0),
             ScreenLayout::SideBySide => (top_width + 320.0, 240.0),
-            ScreenLayout::TopOnly | ScreenLayout::OneScreen { .. } => (top_width, 240.0),
+            ScreenLayout::TopOnly | ScreenLayout::OneScreen { .. } | ScreenLayout::PictureInPicture { .. } => (top_width, 240.0),
             ScreenLayout::BottomOnly => (320.0, 240.0),
             ScreenLayout::LargeTop => (top_width + LARGE_TOP_BOTTOM.0 as f32, 240.0),
         }
@@ -285,9 +345,6 @@ pub const TOP_WIDTH: f32 = 400.0;
 /// the bottom screen's size next to the big top one, half the console's.
 const LARGE_TOP_BOTTOM: (u32, u32) = (160, 120);
 
-/// the one-screen popup's height as a share of the top screen's: big enough
-/// to touch comfortably on a phone, leaving the top screen's edges in view.
-const ONE_SCREEN_POPUP: f32 = 0.75;
 
 /// how dark the top screen goes under the one-screen popup, as a black veil's
 /// alpha: the popup reads as a window over it (PokeDaisy's dim, 0x99 of 0xFF).
@@ -342,20 +399,8 @@ pub fn layout(window_width: u32, window_height: u32, arrangement: ScreenLayout, 
                 height: 240.0 * small,
             })
         }
-        ScreenLayout::TopOnly | ScreenLayout::OneScreen { bottom: false } => None,
-        ScreenLayout::OneScreen { bottom: true } => {
-            // centred over the top screen's lower edge, a whole number of
-            // the console's pixels when the screens are scaled by whole numbers
-            let popup = ONE_SCREEN_POPUP * scale;
-            let small = if integer && popup >= 1.0 { popup.floor() } else { popup };
-            let x = (top_w * scale - 320.0 * small) / 2.0;
-            Some(Viewport {
-                x: if integer { x.floor() } else { x },
-                y: 240.0 * scale - 240.0 * small,
-                width: 320.0 * small,
-                height: 240.0 * small,
-            })
-        }
+        ScreenLayout::TopOnly | ScreenLayout::OneScreen { bottom: false, .. } => None,
+        ScreenLayout::OneScreen { bottom: true, inset } | ScreenLayout::PictureInPicture { inset } => Some(inset.place(top_w, scale, integer)),
         ScreenLayout::BottomOnly => Some(Viewport {
             x: 0.0,
             y: 0.0,
@@ -724,8 +769,9 @@ mod tests {
             (ScreenLayout::LargeTop, (Some((220.0, 380.0, 400.0, 240.0)), Some((620.0, 500.0, 160.0, 120.0)))),
             (ScreenLayout::TopOnly, (Some((100.0, 260.0, 800.0, 480.0)), None)),
             (ScreenLayout::BottomOnly, (None, Some((20.0, 140.0, 960.0, 720.0)))),
-            (ScreenLayout::OneScreen { bottom: false }, (Some((100.0, 260.0, 800.0, 480.0)), None)),
-            (ScreenLayout::OneScreen { bottom: true }, (Some((100.0, 260.0, 800.0, 480.0)), Some((340.0, 500.0, 320.0, 240.0)))),
+            (ScreenLayout::one_screen(false), (Some((100.0, 260.0, 800.0, 480.0)), None)),
+            (ScreenLayout::one_screen(true), (Some((100.0, 260.0, 800.0, 480.0)), Some((340.0, 500.0, 320.0, 240.0)))),
+            (ScreenLayout::PictureInPicture { inset: Inset { percent: 50, anchor: Anchor::BottomRight } }, (Some((100.0, 260.0, 800.0, 480.0)), Some((580.0, 500.0, 320.0, 240.0)))),
         ] {
             let (top, bottom) = layout(1000, 1000, arrangement, ScreenOrientation::North, TOP_WIDTH, true);
             assert_eq!((top.map(bounds), bottom.map(bounds)), expected, "{arrangement:?}");
@@ -745,20 +791,46 @@ mod tests {
     /// sits over the top screen's lower middle, inside it.
     #[test]
     fn the_one_screen_popup_sits_inside_the_top_screen() {
-        let (top, bottom) = layout(1920, 1080, ScreenLayout::OneScreen { bottom: true }, ScreenOrientation::North, TOP_WIDTH, false);
+        let (top, bottom) = layout(1920, 1080, ScreenLayout::one_screen(true), ScreenOrientation::North, TOP_WIDTH, false);
         let (top, bottom) = (top.unwrap(), bottom.unwrap());
         assert_eq!(bounds(top), (60.0, 0.0, 1800.0, 1080.0));
         assert_eq!(bounds(bottom), (420.0, 270.0, 1080.0, 810.0));
-        assert_eq!(layout(1920, 1080, ScreenLayout::OneScreen { bottom: false }, ScreenOrientation::North, TOP_WIDTH, false), (Some(top), None));
+        assert_eq!(layout(1920, 1080, ScreenLayout::one_screen(false), ScreenOrientation::North, TOP_WIDTH, false), (Some(top), None));
         // drawn after the top screen, so it shows over it
-        let places = place(1920, 1080, ScreenLayout::OneScreen { bottom: true }, ScreenOrientation::North, TOP_WIDTH, false, Stereo::default(), false);
+        let places = place(1920, 1080, ScreenLayout::one_screen(true), ScreenOrientation::North, TOP_WIDTH, false, Stereo::default(), false);
         assert_eq!(places.iter().map(|(_, shown)| *shown).collect::<Vec<_>>(), [Shown::Top, Shown::Bottom]);
         // a 16:9 top screen keeps the popup centred over it
         let wide = 240.0 * 16.0 / 9.0;
-        let (top, bottom) = layout(1920, 1080, ScreenLayout::OneScreen { bottom: true }, ScreenOrientation::North, wide, false);
+        let (top, bottom) = layout(1920, 1080, ScreenLayout::one_screen(true), ScreenOrientation::North, wide, false);
         let (top, bottom) = (top.unwrap(), bottom.unwrap());
         assert!(((top.x + top.width / 2.0) - (bottom.x + bottom.width / 2.0)).abs() < 0.01);
         assert!(bottom.y + bottom.height <= top.y + top.height + 0.01);
+    }
+
+    /// an inset's anchor puts it at that edge or corner of the top screen, at
+    /// its size, for the popup and picture in picture alike; drawn after the
+    /// top screen, so it shows over it.
+    #[test]
+    fn insets_go_where_their_anchor_puts_them() {
+        let at = |arrangement| {
+            let (top, bottom) = layout(1000, 600, arrangement, ScreenOrientation::North, TOP_WIDTH, false);
+            assert_eq!(top.map(bounds), Some((0.0, 0.0, 1000.0, 600.0)));
+            bottom.map(bounds)
+        };
+        let picture = |percent, anchor| ScreenLayout::PictureInPicture { inset: Inset { percent, anchor } };
+        assert_eq!(at(picture(50, Anchor::TopRight)), Some((600.0, 0.0, 400.0, 300.0)));
+        assert_eq!(at(picture(50, Anchor::TopLeft)), Some((0.0, 0.0, 400.0, 300.0)));
+        assert_eq!(at(picture(50, Anchor::BottomLeft)), Some((0.0, 300.0, 400.0, 300.0)));
+        assert_eq!(at(picture(50, Anchor::BottomRight)), Some((600.0, 300.0, 400.0, 300.0)));
+        assert_eq!(at(picture(50, Anchor::Bottom)), Some((300.0, 300.0, 400.0, 300.0)));
+        // a popup as tall as the top screen, at its left edge
+        let popup = ScreenLayout::OneScreen { bottom: true, inset: Inset { percent: 100, anchor: Anchor::BottomLeft } };
+        assert_eq!(at(popup), Some((0.0, 0.0, 800.0, 600.0)));
+        assert_eq!(at(ScreenLayout::OneScreen { bottom: false, inset: Inset { percent: 100, anchor: Anchor::BottomLeft } }), None);
+        let places = place(1000, 600, picture(35, Anchor::BottomRight), ScreenOrientation::North, TOP_WIDTH, false, Stereo::default(), false);
+        assert_eq!(places.iter().map(|(_, shown)| *shown).collect::<Vec<_>>(), [Shown::Top, Shown::Bottom]);
+        // only the popup veils the top screen and goes away at a touch beside it
+        assert!(popup.floats_bottom() && !picture(35, Anchor::BottomRight).floats_bottom());
     }
 
     #[test]
@@ -942,7 +1014,7 @@ mod tests {
 
     #[test]
     fn configured_geometry_stays_inside_the_window_for_all_arrangements() {
-        for arrangement in [ScreenLayout::Stacked, ScreenLayout::SideBySide, ScreenLayout::LargeTop, ScreenLayout::TopOnly, ScreenLayout::BottomOnly, ScreenLayout::OneScreen { bottom: false }, ScreenLayout::OneScreen { bottom: true }] {
+        for arrangement in [ScreenLayout::Stacked, ScreenLayout::SideBySide, ScreenLayout::LargeTop, ScreenLayout::TopOnly, ScreenLayout::BottomOnly, ScreenLayout::one_screen(false), ScreenLayout::one_screen(true), ScreenLayout::PictureInPicture { inset: Inset::PICTURE }] {
             for mode in [StereoMode::Off, StereoMode::Anaglyph, StereoMode::SideBySide, StereoMode::HalfSideBySide, StereoMode::Interlaced] {
                 for swap in [false, true] { for stretch in [false, true] {
                     let places = place_configured(1280, 720, arrangement, ScreenOrientation::North, 560.0, true, Stereo { mode, swap: true }, true, stretch, swap);

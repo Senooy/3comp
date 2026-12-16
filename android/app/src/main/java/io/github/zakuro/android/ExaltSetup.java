@@ -409,8 +409,9 @@ final class ExaltSetup {
      * is that game's own update for rom (setup_game.rs check_update).
      */
     private static void stageUpdate(Context c, String id, File rom, File source, File staged, Ui ui) throws Exception {
-        // a ROM hack's code patches are made for the game as it was released
-        if (GameKey.hack(id)) throw new IOException("A ROM hack is set up without a game update: it is made from the game as it was released.");
+        // a ROM hack's code patches are made for the game as it was released, but for those made for an update
+        int required = EmblemGames.requiredUpdate(EmblemGames.entry(id));
+        if (GameKey.hack(id) && required == 0) throw new IOException("A ROM hack is set up without a game update: it is made from the game as it was released.");
         Files.deleteIfExists(staged.toPath());
         ui.say("Checking the update…");
         // one that is decrypted already is taken as it is
@@ -422,6 +423,10 @@ final class ExaltSetup {
             UpdateDecrypt.decrypt(c, source, staged, answer == null ? "The update file can't be checked." : answer, ui);
             answer = nativeInspectUpdate(rom.getAbsolutePath(), staged.getAbsolutePath());
             if (!updateId(id).equals(answer)) throw new IOException(answer == null ? "The decrypted update can't be checked." : answer);
+        }
+        if (required != 0) {
+            int[] v = nativeVersions(rom.getAbsolutePath(), staged.getAbsolutePath());
+            if (v == null || v[2] != required) throw new IOException(EmblemGames.needsUpdate(EmblemGames.entry(id)) + " This file is another version of the update. Nothing was changed.");
         }
         if (ui.cancelled()) throw new IOException("Stopped.");
     }
@@ -454,6 +459,7 @@ final class ExaltSetup {
     /** Takes the game's update out and builds its code from the cartridge release again (with its overrides). Blocking. */
     static void removeUpdate(Context c, String id, Ui ui) throws Exception {
         if (installedUpdate(c, id) == null) throw new IOException("This game has no update installed.");
+        if (EmblemGames.requiredUpdate(EmblemGames.entry(id)) != 0) throw new IOException(EmblemGames.needsUpdate(EmblemGames.entry(id)) + " Install another copy of it instead.");
         swapUpdate(c, id, null, ui);
     }
 
@@ -589,6 +595,8 @@ final class ExaltSetup {
                 else if (cardSetup != null) throw new IOException(game.name + " is set up on internal storage. Set it up there again, or move it to the microSD card from the game list.");
             } else if (cardSetup != null) card = new File(cardGames, id);
             if (card != null && cardSetup == null) throw new IOException(game.name + " is kept on the microSD card. Set it up again with the card chosen.");
+            if (update == null && EmblemGames.requiredUpdate(game) != 0 && installedUpdate(c, id) == null)
+                throw new IOException(EmblemGames.needsUpdate(game) + " Choose it in the Game update step. Nothing was changed.");
             File staged = null;
             if (update != null) {
                 staged = new File(setup, "update.cia");

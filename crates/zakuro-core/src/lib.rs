@@ -60,6 +60,9 @@ pub struct Config {
     pub data_dir: Option<std::path::PathBuf>,
     /// draw on the host's GPU through Vulkan, when there is one that can.
     pub hardware_renderer: bool,
+    /// with hardware_renderer, through OpenGL ES rather than Vulkan, for GPUs
+    /// whose Vulkan is slow or missing.
+    pub gles: bool,
     /// draw the pictures of the texture pack in the title's mods folder in
     /// place of its textures, which takes the host's GPU.
     pub texture_packs: bool,
@@ -129,6 +132,7 @@ impl Default for Config {
             find_recompiled: false,
             data_dir: None,
             hardware_renderer: false,
+            gles: false,
             texture_packs: true,
             update: None,
             dlc: Vec::new(),
@@ -1146,6 +1150,24 @@ impl System {
     pub fn set_interpolation(&mut self, on: bool) -> bool {
         self.pacing = Pacing::default();
         self.gpu.set_interpolation(on)
+    }
+
+    /// draws the 3D at scale times the console's resolution from now on, the
+    /// bottom screen at half of it where half_bottom says, with the title
+    /// running on (Gpu::restart_hardware_renderer). says the renderer's name,
+    /// or why the scale didn't change; config holds the scale it draws at.
+    pub fn set_resolution(&mut self, scale: u32, half_bottom: bool) -> Result<String, String> {
+        let linear_base = self.kernel.linear_base;
+        let title = self.title.as_ref().map(|title| title.program_id());
+        let mut memory = GuestMemory { memory: &mut self.memory, linear_base, writes: 0 };
+        let result = self.gpu.restart_hardware_renderer(&mut memory, scale, half_bottom, self.config.device.clone(), title);
+        self.config.resolution = self.gpu.scale();
+        self.config.half_res_bottom = half_bottom;
+        // what was about to be shown is the old renderer's, and the pace of
+        // the pictures in between starts again, as after a saved state's load
+        self.showing = [None, None, None];
+        self.pacing = Pacing::default();
+        result
     }
 
     /// how the draws of the last frame matched the frame before's, for frame

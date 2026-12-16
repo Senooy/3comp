@@ -17,7 +17,8 @@ import java.util.Map;
 
 /**
  * Arranging the touch controls for the way the phone is held now: drag a group to move it, tap one and use Smaller and
- * Bigger to size it, or step through the presets. Save keeps a preset as chosen, or the arrangement as Custom
+ * Bigger to size it or Hide to leave it out (a hidden one stays here, faded, to be shown again), or step through the
+ * presets; Opacity and Vibrate are for every group. Save keeps a preset as chosen, or the arrangement as Custom
  * (TouchControls). Shown over the paused game in a window of its own; done says it closed (saved: whether to show the
  * controls again from what was kept).
  */
@@ -30,12 +31,18 @@ final class TouchEditor extends FrameLayout {
     private final float density;
     private final Map<TouchControls.Part, TouchControls.Place> places = new EnumMap<>(TouchControls.Part.class);
     private final List<TouchControls.PartView> views = new ArrayList<>();
-    private final TextView presetButton;
+    private final TextView presetButton, hideButton, opacityButton, vibrateButton;
+    /** What Save keeps besides the places: the groups hidden for this orientation, opacity in percent, vibration. */
+    private final java.util.Set<TouchControls.Part> hidden;
+    private int opacity;
+    private boolean haptics;
     /** The chosen preset's name, or CUSTOM once a group was moved or sized. */
     private String preset;
     private TouchControls.Part selected;
     private final Paint outline = new Paint(Paint.ANTI_ALIAS_FLAG);
     private static final float SCALE_STEP = 0.1f;
+    /** A hidden group's opacity here, as a share of the controls' own. */
+    private static final float HIDDEN_ALPHA = 0.3f;
 
     /** parts: the groups Game shows now, which are the ones arranged. */
     TouchEditor(Context c, boolean upright, java.util.Set<TouchControls.Part> parts, Done done) {
@@ -49,6 +56,9 @@ final class TouchEditor extends FrameLayout {
         outline.setColor(look.cursor);
         preset = TouchControls.chosen(c, upright);
         places.putAll(TouchControls.arrangement(c, upright));
+        hidden = TouchControls.hidden(c, upright);
+        opacity = TouchControls.opacityPercent(c);
+        haptics = TouchControls.haptics(c);
         for (TouchControls.Part part : parts) {
             TouchControls.PartView view = new TouchControls.PartView(c, part, null, false);
             view.setOnTouchListener(dragger(part));
@@ -69,12 +79,19 @@ final class TouchEditor extends FrameLayout {
         bar.addView(presetButton);
         bar.addView(button(c, look, "Smaller", () -> resize(-SCALE_STEP)));
         bar.addView(button(c, look, "Bigger", () -> resize(SCALE_STEP)));
+        hideButton = button(c, look, "", this::toggleHidden);
+        bar.addView(hideButton);
+        opacityButton = button(c, look, "", this::nextOpacity);
+        bar.addView(opacityButton);
+        vibrateButton = button(c, look, "", () -> { haptics = !haptics; showLook(); });
+        bar.addView(vibrateButton);
         bar.addView(button(c, look, "Cancel", this::cancel));
         bar.addView(button(c, look, "Save", this::save));
         android.widget.HorizontalScrollView tools = new android.widget.HorizontalScrollView(c);
         tools.addView(bar);
         addView(tools, new LayoutParams(-2, -2, Gravity.CENTER));
         showPreset();
+        showLook();
     }
 
     private TextView button(Context c, Glass.Look look, String label, Runnable run) {
@@ -89,6 +106,30 @@ final class TouchEditor extends FrameLayout {
     }
 
     private void showPreset() { presetButton.setText("Preset: " + preset + "  ▸"); }
+
+    /** The groups as they will look, and the buttons for the selected group, opacity and vibration. */
+    private void showLook() {
+        for (TouchControls.PartView view : views) view.setAlpha(opacity / 100f * (hidden.contains(view.part) ? HIDDEN_ALPHA : 1f));
+        hideButton.setText(selected != null && hidden.contains(selected) ? "Show" : "Hide");
+        hideButton.setAlpha(selected == null ? 0.5f : 1f);
+        opacityButton.setText("Opacity: " + opacity + "%  ▸");
+        vibrateButton.setText("Vibrate: " + (haptics ? "On" : "Off"));
+    }
+
+    /** Hide the selected group, or show it again. */
+    private void toggleHidden() {
+        if (selected == null) return;
+        if (!hidden.remove(selected)) hidden.add(selected);
+        showLook();
+    }
+
+    private void nextOpacity() {
+        int[] steps = TouchControls.OPACITY_STEPS;
+        int at = 0;
+        while (at < steps.length && steps[at] != opacity) at++;
+        opacity = steps[(at + 1) % steps.length];
+        showLook();
+    }
 
     private void nextPreset() {
         List<String> names = new ArrayList<>(TouchControls.presets(upright).keySet());
@@ -116,6 +157,8 @@ final class TouchEditor extends FrameLayout {
         Context c = getContext();
         if (TouchControls.CUSTOM.equals(preset)) TouchControls.saveCustom(c, upright, places);
         else TouchControls.choose(c, upright, preset);
+        TouchControls.setHidden(c, upright, hidden);
+        TouchControls.setLook(c, opacity, haptics);
         done.closed(true);
     }
 
@@ -125,7 +168,7 @@ final class TouchEditor extends FrameLayout {
         return (v, e) -> {
             switch (e.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
-                    selected = part; invalidate();
+                    selected = part; showLook(); invalidate();
                     grab[0] = e.getRawX(); grab[1] = e.getRawY();
                     return true;
                 case MotionEvent.ACTION_MOVE: {

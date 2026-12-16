@@ -199,10 +199,6 @@ const XY_UPDATED: Game = Game {
     }),
 };
 
-/// the program IDs the X and Y Legacy patcher gives its builds.
-const X_LEGACY: u64 = 0x0004_0000_0E4C_3100;
-const Y_LEGACY: u64 = 0x0004_0000_0E4C_3200;
-
 /// Ultra Sun and Ultra Moon: one layout for both (each read on a run, PLAN.MD "One screen:
 /// clean-up").
 const ULTRA: Game = Game {
@@ -252,7 +248,7 @@ pub fn game(program_id: u64, update: Option<u16>) -> Option<&'static Game> {
         (crate::OMEGA_RUBY | crate::ALPHA_SAPPHIRE, None) => Some(&ORAS),
         (crate::POKEMON_X | crate::POKEMON_Y, None) => Some(&XY),
         (crate::OMEGA_RUBY | crate::ALPHA_SAPPHIRE, Some(crate::ORAS_UPDATE)) => Some(&ORAS_UPDATED),
-        (crate::POKEMON_X | crate::POKEMON_Y, Some(crate::XY_UPDATE)) | (X_LEGACY | Y_LEGACY, None) => Some(&XY_UPDATED),
+        (crate::POKEMON_X | crate::POKEMON_Y, Some(crate::XY_UPDATE)) | (crate::X_LEGACY | crate::Y_LEGACY, None) => Some(&XY_UPDATED),
         (crate::ULTRA_SUN | crate::ULTRA_MOON, None) => Some(&ULTRA),
         (crate::ULTRA_SUN, Some(crate::GEN7_UPDATE)) => Some(&ULTRA_SUN_UPDATE),
         (crate::SUN, None) => Some(&SUN),
@@ -478,10 +474,10 @@ impl Director {
             return Shows { layout: ScreenLayout::SideBySide, page: None };
         }
         if opened {
-            return Shows { layout: ScreenLayout::OneScreen { bottom: true }, page: None };
+            return Shows { layout: ScreenLayout::one_screen(true), page: None };
         }
         self.floated = asks && !self.dismissed;
-        Shows { layout: ScreenLayout::OneScreen { bottom: self.floated }, page: reading.page }
+        Shows { layout: ScreenLayout::one_screen(self.floated), page: reading.page }
     }
 
     /// the player touched outside the touch screen floated over the top one: one that came by
@@ -726,11 +722,11 @@ mod tests {
         let same = |a: u64, b: u64| std::ptr::eq(game(a, None).unwrap(), game(b, None).unwrap());
         assert!(same(crate::OMEGA_RUBY, crate::ALPHA_SAPPHIRE));
         assert!(same(crate::POKEMON_X, crate::POKEMON_Y));
-        assert!(same(X_LEGACY, Y_LEGACY));
-        assert!(!same(crate::POKEMON_X, X_LEGACY) && !same(crate::POKEMON_X, crate::OMEGA_RUBY));
+        assert!(same(crate::X_LEGACY, crate::Y_LEGACY));
+        assert!(!same(crate::POKEMON_X, crate::X_LEGACY) && !same(crate::POKEMON_X, crate::OMEGA_RUBY));
         // the last updates have tables of their own; X and Y Legacy run X's and Y's
         let updated = |id: u64, update: u16| game(id, Some(update)).map(|game| game as *const Game);
-        assert_eq!(updated(crate::POKEMON_Y, crate::XY_UPDATE), game(X_LEGACY, None).map(|game| game as *const Game));
+        assert_eq!(updated(crate::POKEMON_Y, crate::XY_UPDATE), game(crate::X_LEGACY, None).map(|game| game as *const Game));
         assert_eq!(updated(crate::OMEGA_RUBY, crate::ORAS_UPDATE), updated(crate::ALPHA_SAPPHIRE, crate::ORAS_UPDATE));
         assert!(updated(crate::OMEGA_RUBY, crate::ORAS_UPDATE).is_some_and(|table| !std::ptr::eq(table, game(crate::OMEGA_RUBY, None).unwrap())));
         assert!(game(0x0004_0000_000A_0500, None).is_none()); // Awakening
@@ -752,8 +748,8 @@ mod tests {
 
     #[test]
     fn the_layout_follows_the_game() {
-        const ALONE: ScreenLayout = ScreenLayout::OneScreen { bottom: false };
-        const FLOATED: ScreenLayout = ScreenLayout::OneScreen { bottom: true };
+        const ALONE: ScreenLayout = ScreenLayout::one_screen(false);
+        const FLOATED: ScreenLayout = ScreenLayout::one_screen(true);
         let mut director = Director::default();
         let field = Reading { scene: Some(Scene::Field), ..Reading::default() };
         let menu = Reading { scene: Some(Scene::Menu), ..Reading::default() };

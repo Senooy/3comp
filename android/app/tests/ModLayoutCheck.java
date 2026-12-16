@@ -292,6 +292,15 @@ public final class ModLayoutCheck {
         // its PC folder has no title ID: the other game must not take the code from there
         try { detect(rutile, alphaSapphire, "CTR-P-ECLA"); throw new AssertionError("Omega Ruby's hack was accepted for Alpha Sapphire"); }
         catch (IOException expected) { check(expected.getMessage().contains("other games"), expected.getMessage()); }
+        // a hack as Ruthless Ruby ships: its files in "Mod Files" beside notes and a folder of documents; the banner and
+        // icon are not taken (a cart's art is its base game's)
+        File ruthless = new File(base, "Pokemon_Ruthless_Ruby_Public_Release_v1.5");
+        file(ruthless, "CREDITS.txt", "n"); file(ruthless, "Documentation/README.txt", "d");
+        file(ruthless, "Mod Files/code.bin", "c"); file(ruthless, "Mod Files/banner.bin", "b"); file(ruthless, "Mod Files/icon.bin", "i");
+        file(ruthless, "Mod Files/romfs/DllBattle.cro", "m"); file(ruthless, "Mod Files/romfs/a/0/1/3", "g");
+        r = detect(ruthless, omegaRuby, "CTR-P-ECRA");
+        check(r.layers.size() == 1 && files(r.layers.get(0)).equals(new TreeSet<>(Arrays.asList("code/code.bin", "romfs/DllBattle.cro", "romfs/a/0/1/3"))),
+                "ruthless ruby " + names(r) + " " + files(r.layers.get(0)));
         // the real ones, unpacked, when ORAS_HACKS names the folder that holds both: the code and 15 RomFS files each
         String hacks = System.getenv("ORAS_HACKS");
         if (hacks != null) for (String[] hack : new String[][]{{"Rutile_Ruby", omegaRuby, "CTR-P-ECRA"}, {"Star_Sapphire", alphaSapphire, "CTR-P-ECLA"}}) {
@@ -299,6 +308,30 @@ public final class ModLayoutCheck {
             check(r.layers.size() == 1 && r.layers.get(0).files.size() == 16 && files(r.layers.get(0)).contains("code/code.bin") && r.notes.isEmpty(),
                     "the unpacked " + hack[0] + ": " + names(r) + ", " + files(r.layers.get(0)) + ", notes " + r.notes);
             System.out.println("the unpacked " + hack[0] + " is one layer of 16 files");
+        }
+
+        // a hack as Supernova Sun ships: no code.bin, only RomFS files with a shop module (Shop.cro) under luma/titles/<ID>
+        // (upper case), and a PC folder holding another Shop.cro and the banner, which is not the hack
+        final String ultraSun = "00040000001B5000", ultraMoon = "00040000001B5100";
+        File supernova = new File(base, "Supernova_Sun_Expanded");
+        file(supernova, "Extra_Files/ROM_Files/romfs/Shop.cro", "s"); file(supernova, "Extra_Files/ROM_Files/exefs/banner.bin", "b");
+        file(supernova, "Extra_Files/Tools/pk3DS.exe", "t"); file(supernova, "Documentation/Wild Encounters.txt", "w");
+        file(supernova, "luma/titles/" + ultraSun + "/romfs/Shop.cro", "s");
+        file(supernova, "luma/titles/" + ultraSun + "/romfs/a/0/1/3", "g");
+        file(supernova, "luma/titles/" + ultraSun + "/romfs/m/title_us.moflex", "m");
+        r = detect(supernova, ultraSun, "CTR-P-A2AA");
+        check(r.layers.size() == 1 && r.layers.get(0).changesCode()
+                        && files(r.layers.get(0)).equals(new TreeSet<>(Arrays.asList("romfs/Shop.cro", "romfs/a/0/1/3", "romfs/m/title_us.moflex"))),
+                "supernova sun " + names(r) + " " + files(r.layers.get(0)));
+        try { detect(supernova, ultraMoon, "CTR-P-A2BA"); throw new AssertionError("Ultra Sun's hack was accepted for Ultra Moon"); }
+        catch (IOException expected) { check(expected.getMessage().contains("other games"), expected.getMessage()); }
+        // the real ones, unpacked, when GEN7_HACKS names the folder that holds both: 23 RomFS files each, Shop.cro among them
+        String gen7Hacks = System.getenv("GEN7_HACKS");
+        if (gen7Hacks != null) for (String[] hack : new String[][]{{"Supernova_Sun_Expanded", ultraSun, "CTR-P-A2AA"}, {"Penumbra_Moon_Expanded", ultraMoon, "CTR-P-A2BA"}}) {
+            r = detect(new File(gen7Hacks, hack[0]), hack[1], hack[2]);
+            check(r.layers.size() == 1 && r.layers.get(0).files.size() == 23 && files(r.layers.get(0)).contains("romfs/Shop.cro") && r.layers.get(0).changesCode(),
+                    "the unpacked " + hack[0] + ": " + names(r) + ", " + files(r.layers.get(0)) + ", notes " + r.notes);
+            System.out.println("the unpacked " + hack[0] + " is one layer of 23 files, notes " + r.notes);
         }
 
         // only another game's mod is refused, saying so

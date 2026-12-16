@@ -105,7 +105,7 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
         director: Default::default(),
         battle_buttons: Default::default(),
         button_touch: None,
-        one_screen: ScreenLayout::OneScreen { bottom: false },
+        one_screen: ScreenLayout::one_screen(false),
         panels: Vec::new(),
         orientation: settings.orientation,
         top_shape: settings.top_shape,
@@ -1054,7 +1054,7 @@ impl App {
         self.bottom_popup = !self.bottom_popup;
         // a screen of the game's own shows both screens whatever is opened (the director's call)
         if self.one_screen != ScreenLayout::SideBySide {
-            self.show_one_screen(ScreenLayout::OneScreen { bottom: self.bottom_popup });
+            self.show_one_screen(ScreenLayout::one_screen(self.bottom_popup));
         }
     }
 
@@ -1747,7 +1747,7 @@ impl App {
         // touch screen itself shows the page when they can't be, and in a Gen 7 battle)
         let one_screen = self.layout == Screens::OneScreen && self.orientation == Orientation::North;
         let followed = if one_screen { follow_one_screen(&mut game.system, &mut self.director, &mut self.battle_buttons, self.bottom_popup) } else { None };
-        let shows = followed.unwrap_or(oras_mods::one_screen::Shows { layout: ScreenLayout::OneScreen { bottom: self.bottom_popup }, page: None });
+        let shows = followed.unwrap_or(oras_mods::one_screen::Shows { layout: ScreenLayout::one_screen(self.bottom_popup), page: None });
         if self.one_screen != shows.layout {
             self.one_screen = shows.layout;
             if let (true, Some(backend)) = (self.layout == Screens::OneScreen, &mut self.backend) {

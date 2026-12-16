@@ -79,6 +79,16 @@ final class GameStorage {
         return null;
     }
 
+    private static final String NEW_GAMES_TO_CARD_PREF = "new_games_to_card";
+
+    /**
+     * Whether a new game's files go on the microSD card (when one is in) unless its setup is told otherwise: the setup of
+     * one game and of a folder of games both start from it (Default Install Location, the game list's settings).
+     */
+    static boolean newGamesToCard(Context c) { return Exalt.prefs(c).getBoolean(NEW_GAMES_TO_CARD_PREF, false) && card(c) != null; }
+
+    static void setNewGamesToCard(Context c, boolean toCard) { Exalt.prefs(c).edit().putBoolean(NEW_GAMES_TO_CARD_PREF, toCard).apply(); }
+
     /** Free bytes on the card that is in (0 with none). */
     static long cardFree(Context c) {
         File card = card(c);

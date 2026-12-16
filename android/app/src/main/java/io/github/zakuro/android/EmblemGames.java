@@ -89,9 +89,9 @@ final class EmblemGames {
             "ROM hack: your Special Edition file and the hack's own files", FATES.code, false, "16:9", new String[0][], false, false, false, false);
     static final Entry POKEMON_X = pokemon("0004000000055D00", "Pokémon X", "CTR-P-EKJA", "16:9");
     static final Entry POKEMON_Y = pokemon("0004000000055E00", "Pokémon Y", "CTR-P-EK2A", "16:9");
-    // setup_game.rs's ROM_HACK_TITLES: X's and Y's code rewritten under titles of their own, so none of X's or Y's rows
-    static final Entry X_LEGACY = romHack("000400000E4C3100", "Pokémon X Legacy", "CTR-P-EKJA");
-    static final Entry Y_LEGACY = romHack("000400000E4C3200", "Pokémon Y Legacy", "CTR-P-EK2A");
+    // setup_game.rs's ROM_HACK_TITLES: X's and Y's v1.5 code changed under titles of their own, with a 16:9 of their own
+    static final Entry X_LEGACY = romHack("000400000E4C3100", "Pokémon X Legacy", "CTR-P-EKJA", "16:9");
+    static final Entry Y_LEGACY = romHack("000400000E4C3200", "Pokémon Y Legacy", "CTR-P-EK2A", "16:9");
     static final Entry OMEGA_RUBY = new Entry("000400000011C400", "Pokémon Omega Ruby", "US release", "CTR-P-ECRA", false,
             "16:9", new String[0][], false, false, true, true);
     static final Entry ALPHA_SAPPHIRE = new Entry("000400000011C500", "Pokémon Alpha Sapphire", "US release", "CTR-P-ECLA", false,
@@ -99,11 +99,20 @@ final class EmblemGames {
     // Rutile Ruby and Star Sapphire: ORAS's files and item tables changed under its title IDs, none of its code, so
     // each is a cart of its own with every row its base game has
     static final Entry RUTILE_RUBY = orasHack(OMEGA_RUBY, "rutileruby", "Pokémon Rutile Ruby");
+    // Ruthless Ruby v1.5 changes Omega Ruby's code too, but none of the functions its rows hook, and its own code sits
+    // beside the 16:9 code in the zeros after the text (enhancements.txt), so it also has every row
+    static final Entry RUTHLESS_RUBY = orasHack(OMEGA_RUBY, "ruthlessruby", "Pokémon Ruthless Ruby");
     static final Entry STAR_SAPPHIRE = orasHack(ALPHA_SAPPHIRE, "starsapphire", "Pokémon Star Sapphire");
     static final Entry SUN = pokemon("0004000000164800", "Pokémon Sun", "CTR-P-BNDA", "16:9");
     static final Entry MOON = pokemon("0004000000175E00", "Pokémon Moon", "CTR-P-BNEA", "16:9");
     static final Entry ULTRA_SUN = pokemon("00040000001B5000", "Pokémon Ultra Sun", "CTR-P-A2AA", "16:9");
     static final Entry ULTRA_MOON = pokemon("00040000001B5100", "Pokémon Ultra Moon", "CTR-P-A2BA", "16:9");
+    // Supernova Sun, Penumbra Moon and Photonic Sun: Ultra Sun's and Ultra Moon's files changed under their title IDs and their shop
+    // module (Shop.cro) rebuilt for the v1.2 update, none of the game's own code, so each is a cart of its own that
+    // needs that update (requiredUpdate) and gets its base game's 1.2 enhancements
+    static final Entry SUPERNOVA_SUN = gen7Hack(ULTRA_SUN, "supernovasun", "Pokémon Supernova Sun");
+    static final Entry PENUMBRA_MOON = gen7Hack(ULTRA_MOON, "penumbramoon", "Pokémon Penumbra Moon");
+    static final Entry PHOTONIC_SUN = gen7Hack(ULTRA_SUN, "photonicsun", "Pokémon Photonic Sun");
     // setup_game.rs's PLAIN_TITLES: no mods of their own, only enhancements (wide: its 16:9 one, or null)
     static final Entry SMASH = plain("00040000000EDF00", "Super Smash Bros. for Nintendo 3DS", "CTR-P-AXCE", "16:9");
     static final Entry KIRBY_ROBOBOT = plain("0004000000183600", "Kirby Planet Robobot", "CTR-P-AT3A", "16:9");
@@ -121,9 +130,9 @@ final class EmblemGames {
      * ir:rst only as a New 3DS.
      */
     static final java.util.Set<String> NEEDS_NEW_3DS_FOR_C_STICK = java.util.Collections.singleton(SMASH.id);
-    private static final Entry[] KNOWN = {AWAKENING, AWAKENING_EUR, ECHOES, FATES, FATES_VOW, POKEMON_X, X_LEGACY, POKEMON_Y, Y_LEGACY, OMEGA_RUBY, RUTILE_RUBY, ALPHA_SAPPHIRE,
+    private static final Entry[] KNOWN = {AWAKENING, AWAKENING_EUR, ECHOES, FATES, FATES_VOW, POKEMON_X, X_LEGACY, POKEMON_Y, Y_LEGACY, OMEGA_RUBY, RUTILE_RUBY, RUTHLESS_RUBY, ALPHA_SAPPHIRE,
             STAR_SAPPHIRE, SUN, MOON,
-            ULTRA_SUN, ULTRA_MOON, SMASH, KIRBY_ROBOBOT, KIRBY_TRIPLE, NSMB2, PAPER_MARIO, MARIO_KART,
+            ULTRA_SUN, SUPERNOVA_SUN, PHOTONIC_SUN, ULTRA_MOON, PENUMBRA_MOON, SMASH, KIRBY_ROBOBOT, KIRBY_TRIPLE, NSMB2, PAPER_MARIO, MARIO_KART,
             PERSONA_Q, PERSONA_Q2, MH_GENERATIONS};
     /** The known games, then the others the player set up, in the order they came (so a game's index stays). */
     static volatile Entry[] ALL = KNOWN;
@@ -229,16 +238,22 @@ final class EmblemGames {
 
     /**
      * A Pokémon ROM hack with a title of its own, set up from the file its patcher builds from the player's cartridge:
-     * Pokémon's first-run defaults, and none of its base game's rows (No Outlines is in the settings' enhancements).
+     * Pokémon's first-run defaults; wide is its 16:9 enhancement or null (No Outlines is in the settings' enhancements).
      */
-    private static Entry romHack(String id, String name, String code) {
-        return new Entry(id, name, "ROM hack: patch your own cartridge with its patcher", code, false, null, new String[0][], false, false, true, false);
+    private static Entry romHack(String id, String name, String code, String wide) {
+        return new Entry(id, name, "ROM hack: patch your own cartridge with its patcher", code, false, wide, new String[0][], false, false, true, false);
     }
 
-    /** A ROM hack under Omega Ruby's or Alpha Sapphire's title ID that leaves the game's code as it is: its base game's rows. */
+    /** A ROM hack under Omega Ruby's or Alpha Sapphire's title ID that leaves the code its rows hook as it is: its base game's rows. */
     private static Entry orasHack(Entry base, String shortName, String name) {
         return new Entry(GameKey.hack(base.id, shortName), name, "ROM hack: your " + base.name + " file and the hack's own files",
                 base.code, false, base.wide, base.combat, false, false, true, true);
+    }
+
+    /** A ROM hack under Ultra Sun's or Ultra Moon's title ID made for its v1.2 update (requiredUpdate): its base game's rows. */
+    private static Entry gen7Hack(Entry base, String shortName, String name) {
+        return new Entry(GameKey.hack(base.id, shortName), name, "ROM hack: your " + base.name + " file, its v1.2 update and the hack's own files",
+                base.code, false, base.wide, base.combat, false, false, true, false);
     }
 
     /** A US release EmblemDS sets up as it is, with none of its own rows; wide is its 16:9 enhancement or null. */
@@ -247,6 +262,14 @@ final class EmblemGames {
     }
 
     /** The game's name without its series or subtitle, for where there is little room. */
+    /** The name 3comp shows for a game set up: the one the player gave it (Rename), else its own. */
+    static String shownName(Context c, String id) {
+        String own = GameSettings.name(c, id);
+        if (!own.isEmpty()) return own;
+        Entry e = entry(id);
+        return e != null ? e.name : id;
+    }
+
     static String shortName(Entry e) {
         String name = e.name;
         for (String series : new String[]{"Fire Emblem ", "Pokémon "}) {
@@ -267,8 +290,8 @@ final class EmblemGames {
      */
     static boolean oneScreen(Entry e) {
         return e == POKEMON_X || e == POKEMON_Y || e == X_LEGACY || e == Y_LEGACY || e == OMEGA_RUBY || e == ALPHA_SAPPHIRE
-                || e == RUTILE_RUBY || e == STAR_SAPPHIRE
-                || e == SUN || e == ULTRA_SUN || e == ULTRA_MOON;
+                || e == RUTILE_RUBY || e == RUTHLESS_RUBY || e == STAR_SAPPHIRE
+                || e == SUN || e == ULTRA_SUN || e == SUPERNOVA_SUN || e == PHOTONIC_SUN || e == ULTRA_MOON;
     }
 
     /**
@@ -278,12 +301,30 @@ final class EmblemGames {
     static String supportedUpdate(Entry e) {
         if (e == POKEMON_X || e == POKEMON_Y) return "1.5";
         if (e == OMEGA_RUBY || e == ALPHA_SAPPHIRE) return "1.4";
-        return e == SUN || e == MOON || e == ULTRA_SUN || e == ULTRA_MOON ? "1.2" : null;
+        return e == SUN || e == MOON || e == ULTRA_SUN || e == ULTRA_MOON || e == SUPERNOVA_SUN || e == PENUMBRA_MOON || e == PHOTONIC_SUN ? "1.2" : null;
+    }
+
+    /** Ultra Sun's and Ultra Moon's v1.2 update by its remaster version, the "update 2" of enhancements.txt. */
+    private static final int GEN7_LAST_UPDATE = 2;
+
+    /**
+     * The update a ROM hack is made for, by its remaster version, or 0 for a game that needs none: Supernova Sun and
+     * Penumbra Moon's shop module is built for v1.2 (their change log: without it the game crashes in a Poké Mart), and
+     * Photonic Sun's install guide requires the update.
+     */
+    static int requiredUpdate(Entry e) { return e == SUPERNOVA_SUN || e == PENUMBRA_MOON || e == PHOTONIC_SUN ? GEN7_LAST_UPDATE : 0; }
+
+    /** Why a ROM hack made for an update (requiredUpdate) can't be without it, in words for the player. */
+    static String needsUpdate(Entry hack) {
+        return hack.name + " is made for " + base(hack).name + "'s update " + supportedUpdate(hack) + ", and runs only with it.";
     }
 
     static boolean isPokemon(String id) { Entry e = entry(id); return e != null && e.pokemon; }
     /** Sun, Moon, Ultra Sun and Ultra Moon: the games with Start-to-skip cutscenes. */
-    static boolean isGen7(String id) { Entry e = entry(id); return e == SUN || e == MOON || e == ULTRA_SUN || e == ULTRA_MOON; }
+    static boolean isGen7(String id) {
+        Entry e = entry(id);
+        return e == SUN || e == MOON || e == ULTRA_SUN || e == ULTRA_MOON || e == SUPERNOVA_SUN || e == PENUMBRA_MOON || e == PHOTONIC_SUN;
+    }
 
     /** The installed games' keys. */
     static SortedSet<String> installed(Context c) { return GameImport.importedIds(c.getFilesDir()); }

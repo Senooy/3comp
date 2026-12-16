@@ -1,5 +1,5 @@
-use crate::settings::{Advanced, Filter, Layout, StereoMode};
-use zakuro_gpu::{Panel, ScreenFilter, ScreenLayout, Shown, Stereo, Viewport};
+use crate::settings::{Advanced, Filter, InsetPlace, Layout, StereoMode};
+use zakuro_gpu::{Anchor, Inset, Panel, ScreenFilter, ScreenLayout, Shown, Stereo, Viewport};
 
 pub fn display(settings: &Advanced, external: bool, connected: bool) -> Advanced {
     let mut result = settings.clone();
@@ -28,10 +28,31 @@ pub fn layout(settings: &Advanced) -> ScreenLayout {
         Layout::BottomOnly => ScreenLayout::BottomOnly,
         Layout::LargeTop => ScreenLayout::LargeTop,
         // swapping shows the other screen: here, the bottom one over the top. a Gen 6 Pokemon
-        // game's scene decides instead while the runtime follows it
-        Layout::OneScreen => settings.one_screen_shows.unwrap_or(ScreenLayout::OneScreen {
-            bottom: settings.swap_screens,
-        }),
+        // game's scene decides instead while the runtime follows it; the popup goes where the player put it
+        Layout::OneScreen => match settings.one_screen_shows {
+            Some(ScreenLayout::OneScreen { bottom, .. }) => ScreenLayout::OneScreen { bottom, inset: popup(settings) },
+            Some(shows) => shows,
+            None => ScreenLayout::OneScreen { bottom: settings.swap_screens, inset: popup(settings) },
+        },
+        Layout::PictureInPicture => ScreenLayout::PictureInPicture {
+            inset: inset(settings.pip_size, settings.pip_place),
+        },
+    }
+}
+fn popup(settings: &Advanced) -> Inset {
+    inset(settings.popup_size, settings.popup_place)
+}
+/// size: a percentage, bounded by Advanced::validate.
+fn inset(size: i32, place: InsetPlace) -> Inset {
+    Inset {
+        percent: u8::try_from(size).unwrap_or(Inset::POPUP.percent),
+        anchor: match place {
+            InsetPlace::Bottom => Anchor::Bottom,
+            InsetPlace::BottomLeft => Anchor::BottomLeft,
+            InsetPlace::BottomRight => Anchor::BottomRight,
+            InsetPlace::TopLeft => Anchor::TopLeft,
+            InsetPlace::TopRight => Anchor::TopRight,
+        },
     }
 }
 /// whether the screens trade places. one screen opens its popup instead
@@ -309,17 +330,48 @@ mod tests {
         assert_eq!(shown(&display(&dual, true, true)), [Shown::Top]);
     }
     #[test]
+    fn picture_in_picture_and_the_popup_go_where_the_player_puts_them() {
+        // 1280x720: the top screen 1200x720 from x 40; at 50% the bottom screen is 480x360
+        let picture = Advanced {
+            layout: Layout::PictureInPicture,
+            pip_size: 50,
+            pip_place: InsetPlace::TopLeft,
+            ..Advanced::default()
+        };
+        let places_now = places(&picture, 1280, 720, false);
+        assert_eq!(places_now.iter().map(|(_, shown)| *shown).collect::<Vec<_>>(), [Shown::Top, Shown::Bottom]);
+        let bottom = places_now[1].0;
+        assert_eq!((bottom.x, bottom.y, bottom.width, bottom.height), (40.0, 0.0, 480.0, 360.0));
+        // the corner takes touch as the bottom screen; beside it is the top screen, which takes none
+        assert_eq!(touch(&picture, 1280, 720, 40.0, 0.0, &[]), Some((0, 0)));
+        assert_eq!(touch(&picture, 1280, 720, 1000.0, 600.0, &[]), None);
+        assert!(!beside_floated_bottom(&picture, 1280, 720, 1000.0, 600.0));
+        // the popup a Gen 6 scene opens goes where the player put the popup
+        let followed = Advanced {
+            layout: Layout::OneScreen,
+            popup_size: 100,
+            popup_place: InsetPlace::BottomRight,
+            one_screen_shows: Some(ScreenLayout::one_screen(true)),
+            ..Advanced::default()
+        };
+        let bottom = places(&followed, 1280, 720, false)[1].0;
+        assert_eq!((bottom.x, bottom.y, bottom.width, bottom.height), (280.0, 0.0, 960.0, 720.0));
+        // sizes out of bounds are brought into them
+        let wild = Advanced::parse(r#"{"layout":"picture_in_picture","pip_size":99,"popup_size":1,"pip_place":"top_right"}"#).unwrap();
+        assert_eq!((wild.pip_size, wild.popup_size, wild.pip_place), (60, 50, InsetPlace::TopRight));
+    }
+    #[test]
     fn panels_show_in_one_screen_with_the_popup_closed_and_take_touch_first() {
         let closed = Advanced {
             layout: Layout::OneScreen,
             ..Advanced::default()
         };
-        assert_eq!(layout(&closed), ScreenLayout::OneScreen { bottom: false });
+        assert_eq!(layout(&closed), ScreenLayout::one_screen(false));
         let open = Advanced {
             swap_screens: true,
             ..closed.clone()
         };
-        assert_eq!(layout(&open), ScreenLayout::OneScreen { bottom: true });
+        assert_eq!(layout(&open), ScreenLayout::one_screen(true));
         // a touch beside the open popup is one that sends it away, a touch on it is not
         assert!(beside_floated_bottom(&open, 1280, 720, 10.0, 10.0));
         assert!(!beside_floated_bottom(&open, 1280, 720, 640.0, 700.0));

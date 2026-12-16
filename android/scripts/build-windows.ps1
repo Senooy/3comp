@@ -202,7 +202,7 @@ try {
     Invoke-Tool "$tools/d8.bat" @('--min-api','30','--lib',$androidJar,'--output',"$work/dex","$work/classes.jar")
     # Windows aapt2 emits backslashes in nested asset names; jar writes portable ZIP paths.
     New-Item -ItemType Directory -Force "$work/assets/licenses" | Out-Null
-    foreach ($license in @('ADRENOTOOLS','LINKERNSBYPASS','LSFG','ZAKURO')) {
+    foreach ($license in @('ADRENOTOOLS','LINKERNSBYPASS','LSFG','POCKET-NATIVE','ZAKURO')) {
         Copy-Item -LiteralPath "$repo/android/app/src/main/assets/licenses/$license.txt" -Destination "$work/assets/licenses/$license.txt"
     }
     # the native library's Rust crates, and oras-mods' PokeDaisy-based files, which put a build that includes them
@@ -232,6 +232,9 @@ try {
         Copy-Item -LiteralPath "$repo/android/exalt/assets/licenses/CAL-SANS-UI.txt" -Destination "$work/assets/licenses/CAL-SANS-UI.txt"
         # the picker's menu music and sounds (assets/menu_music, made by android/exalt/encode-menu-audio.py) and their license
         Copy-Item -LiteralPath "$repo/android/exalt/assets/licenses/MENU-MUSIC.txt" -Destination "$work/assets/licenses/MENU-MUSIC.txt"
+        # the cheats database the Cheats lists offer codes from, by title ID (Cheats.java)
+        New-Item -ItemType Directory -Force "$work/assets/cheats" | Out-Null
+        Copy-Item -LiteralPath "$repo/android/exalt/assets/cheats/3ds.json" -Destination "$work/assets/cheats/3ds.json"
         # the picker's compatibility rating reads Zakuro's list as it is (Compat.java)
         New-Item -ItemType Directory -Force "$work/assets/compat" | Out-Null
         Copy-Item -LiteralPath "$repo/COMPATIBILITY.md" -Destination "$work/assets/compat/COMPATIBILITY.md"
@@ -301,7 +304,7 @@ try {
     try {
         $entries = @($archive.Entries | ForEach-Object FullName)
         if ('lib/arm64-v8a/libzakuro_android.so' -notin $entries) { throw 'Native library missing' }
-        $allowedAssets = @('assets/licenses/ADRENOTOOLS.txt','assets/licenses/LINKERNSBYPASS.txt','assets/licenses/LSFG.txt','assets/licenses/ZAKURO.txt',
+        $allowedAssets = @('assets/licenses/ADRENOTOOLS.txt','assets/licenses/LINKERNSBYPASS.txt','assets/licenses/LSFG.txt','assets/licenses/POCKET-NATIVE.txt','assets/licenses/ZAKURO.txt',
             'assets/licenses/RUST-CRATES.txt','assets/licenses/ORAS-MODS-NOTICE.txt','assets/licenses/GPL-3.0.txt')
         # the compiler kit (headers and runtime only: no game data), and EmblemDS's picker cartridge
         if ($compilerKit) { $allowedAssets += @('assets/clang-kit.zip','assets/licenses/LLVM.txt','assets/licenses/CLANG-KIT-LIBRARIES.txt','assets/licenses/EXALT-MODS.txt') }
@@ -309,6 +312,7 @@ try {
             $allowedAssets += @('assets/cart/cart3ds.mesh','assets/cart/body.png','assets/licenses/3DS-CARTRIDGE-MODEL.txt','assets/licenses/CIA3DS.txt','assets/licenses/CAL-SANS-UI.txt',
                 'assets/licenses/THIRD_PARTY_NOTICES.md','assets/compat/COMPATIBILITY.md')
             $allowedAssets += 'assets/licenses/MENU-MUSIC.txt'
+            $allowedAssets += 'assets/cheats/3ds.json'
             if ('lib/arm64-v8a/libcia3ds.so' -notin $entries) { throw 'Update decryption missing: libcia3ds.so' }
             foreach ($folder in $pickerAssetFolders) {
                 $allowedAssets += @(Get-ChildItem -File -LiteralPath "$repo/android/exalt/assets/$folder" | ForEach-Object { "assets/$folder/$($_.Name)" })

@@ -234,4 +234,23 @@ mod tests {
             std::fs::remove_dir_all(&folder).unwrap();
         }
     }
+
+    /// The 7z files Supernova Sun and Penumbra Moon come as, packed with the BCJ2 filter: no code.bin, their shop module
+    /// and RomFS under luma/titles/<ID> (upper case).
+    /// GEN7_HACKS_7Z=<folder with both> cargo test -p zakuro-android --lib gen7_hacks -- --ignored
+    #[test]
+    #[ignore]
+    fn the_gen7_hacks_unpack_whole() {
+        let archives = PathBuf::from(std::env::var_os("GEN7_HACKS_7Z").expect("GEN7_HACKS_7Z, the folder with both archives"));
+        for (archive, title) in [("Supernova_Sun_Expanded.7z", "00040000001B5000"), ("Penumbra_Moon_Expanded.7z", "00040000001B5100")] {
+            let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/zakuro-7z-gen7-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&folder);
+            std::fs::create_dir_all(&folder).unwrap();
+            extract(&archives.join(archive), &folder, 1 << 30, 200_000).unwrap();
+            let hack = folder.join("luma/titles").join(title).join("romfs");
+            assert_eq!(std::fs::metadata(hack.join("Shop.cro")).unwrap().len(), 40_960, "{archive}");
+            assert!(hack.join("m/title_us.moflex").is_file() && folder.join("Extra_Files/Tools/pk3DS.exe").is_file(), "{archive}");
+            std::fs::remove_dir_all(&folder).unwrap();
+        }
+    }
 }

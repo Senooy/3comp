@@ -13,7 +13,7 @@ import android.graphics.drawable.Drawable;
  * gold, sharp and light). Drawn with paths, so they are sharp at any size and need no picture files.
  */
 final class Glyph extends Drawable {
-    enum Kind { APPLY, RESUME, QUICK_SAVE, QUICK_LOAD, SLOT_SAVE, SLOT_LOAD, EXPORT, IMPORT, MODS, GPU, SETTINGS, LOG, UPDATE, RESTART, SETUP, SWITCH, QUIT, CLOSE }
+    enum Kind { APPLY, RESUME, QUICK_SAVE, QUICK_LOAD, SLOT_SAVE, SLOT_LOAD, EXPORT, IMPORT, MODS, CHEATS, GPU, LOG, UPDATE, RESTART, SETUP, SWITCH, QUIT, CLOSE }
 
     private final Kind kind;
     private final Paint line = new Paint(Paint.ANTI_ALIAS_FLAG), outline = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -86,6 +86,11 @@ final class Glyph extends Drawable {
                 }
                 break;
             }
+            case CHEATS: {
+                // a code's angle brackets and slash: cheat codes
+                p(c, path(8, 7, 3, 12, 8, 17)); p(c, path(16, 7, 21, 12, 16, 17)); p(c, path(14, 5, 10, 19));
+                break;
+            }
             case GPU: {
                 RectF chip = new RectF(7, 7, 17, 17);
                 c.drawRoundRect(chip, 1.5f, 1.5f, line);
@@ -96,16 +101,7 @@ final class Glyph extends Drawable {
                 }
                 break;
             }
-            case SETTINGS: {
-                c.drawCircle(12, 12, 3.2f, line);
-                for (int i = 0; i < 8; i++) {
-                    double a = Math.PI / 4 * i;
-                    float cs = (float) Math.cos(a), sn = (float) Math.sin(a);
-                    p(c, path(12 + cs * 6.2f, 12 + sn * 6.2f, 12 + cs * 9, 12 + sn * 9));
-                }
-                c.drawCircle(12, 12, 6.2f, line);
-                break;
-            }
+
             case LOG: {
                 Path sheet = path(6, 3.5f, 14.5f, 3.5f, 18.5f, 7.5f, 18.5f, 20.5f, 6, 20.5f); sheet.close(); p(c, sheet);
                 p(c, path(14.5f, 3.5f, 14.5f, 7.5f, 18.5f, 7.5f));

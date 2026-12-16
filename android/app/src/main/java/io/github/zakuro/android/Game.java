@@ -16,9 +16,11 @@ public final class Game extends NativeActivity {
     /** The picker's launch Intent asks the game to make the update check of this start of the app. */
     static final String EXTRA_CHECK_UPDATE = "emblem_check_update";
     // Shared with bridge.rs.
-    static final int PAUSE=0, SAVE=1, LOAD=2, RESTART=3, RECALIBRATE=4, SWAP=5, RESUME=6, EXIT=7, RECALL=8, LOAD_ANYWAY=9, LAYOUT=10, FAST_FORWARD=11;
+    static final int PAUSE=0, SAVE=1, LOAD=2, RESTART=3, RECALIBRATE=4, SWAP=5, RESUME=6, EXIT=7, RECALL=8, LOAD_ANYWAY=9, LAYOUT=10, FAST_FORWARD=11, INSET=12, RESOLUTION=13, CONTROLS=14;
     /** LAYOUT's layouts, in bridge.rs's LAYOUTS order (the GameSettings "layout" values). */
-    private static final java.util.List<String> NATIVE_LAYOUTS = java.util.Arrays.asList("stacked", "side_by_side", "top_only", "bottom_only", "large_top", "one_screen");
+    private static final java.util.List<String> NATIVE_LAYOUTS = java.util.Arrays.asList("stacked", "side_by_side", "top_only", "bottom_only", "large_top", "one_screen", "picture_in_picture");
+    /** INSET's places, in bridge.rs's INSET_PLACES order. */
+    static final java.util.List<String> INSET_PLACES = java.util.Arrays.asList(GameSettings.INSET_PLACES.split("\\|"));
     private native void nativeCommand(int command);
     private native int nativeFrameTimes(int[] out);
     private native int nativeRecallTurns(int[] out);
@@ -76,6 +78,17 @@ public final class Game extends NativeActivity {
         super.onTrimMemory(level);
         if (exalt) FlightLog.note("trim memory level " + level);
     }
+    /**
+     * Before super.onCreate, which starts the runtime that reads the cache; once, so a restart from this one keeps it.
+     * Says what it did, or null when it wasn't asked.
+     */
+    private String clearShadersAsked() {
+        String id = getIntent().getStringExtra("game_id");
+        if (id == null || !getIntent().getBooleanExtra(CLEAR_SHADERS, false)) return null;
+        getIntent().removeExtra(CLEAR_SHADERS);
+        try { return ShaderPrecompile.clearCache(this, id); }
+        catch (java.io.IOException e) { android.util.Log.w("Zakuro", "Clearing the shader cache of " + id, e); return e.getMessage(); }
+    }
     /** The flight log notes the device's thermal status, which throttling follows (registered in onCreate). */
     private android.os.PowerManager.OnThermalStatusChangedListener thermalListener;
     /**
@@ -120,10 +133,15 @@ public final class Game extends NativeActivity {
         super.onActivityResult(request, result, data);
         if (sidebar != null) sidebar.result(request, result, data);
     }
-    /** Starts the game again from its saved settings (the sidebar's Apply and restart). */
-    void relaunch() {
+    /**
+     * The restart clears the game's shader cache as it starts (CLEAR_SHADERS): not before, as this runtime writes the
+     * cache once more while it closes.
+     */
+    private static final String CLEAR_SHADERS = "clear_shaders";
+    /** Starts the game again from its saved settings (the sidebar's Apply and restart); clearShaders: with no shader cache. */
+    void relaunch(boolean clearShaders) {
         String id=getIntent().getStringExtra("game_id");
-        android.content.Intent next=new android.content.Intent(getIntent());
+        android.content.Intent next=new android.content.Intent(getIntent()).putExtra(CLEAR_SHADERS, clearShaders);
         try { GameSettings.load(this,id).apply(next,GameImport.active(this,id)); pendingRestart=next; finish(); }
         catch(Exception e) { showNativeMessage(e.getMessage()); nativeCommand(RESUME); }
     }
@@ -490,7 +508,8 @@ public final class Game extends NativeActivity {
             registerReceiver(batteryReceiver,new android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED)); batteryRegistered=true;
         }
         android.widget.Button menu = new android.widget.Button(this); menu.setText("Pause");
-        menu.setContentDescription("Open game pause menu"); menu.setOnClickListener(v -> pauseMenu());
+        // ExaltDS: the sidebar replaces the pause grid here too
+        menu.setContentDescription("Open game pause menu"); menu.setOnClickListener(v -> toggleMenu());
         if (settings.flag("show_pause_button")) panel(menu, android.view.Gravity.TOP | android.view.Gravity.END, true);
         stats = new android.widget.TextView(this); stats.setTextColor(0xffffffff); stats.setBackgroundColor(0x99000000); stats.setTextSize(13); stats.setTypeface(android.graphics.Typeface.MONOSPACE);
         stats.setPadding(dp(6), dp(3), dp(6), dp(3)); stats.setVisibility(android.view.View.GONE);
@@ -525,16 +544,12 @@ public final class Game extends NativeActivity {
      * controls' rotate and layout buttons. Whether the game turns with it is the orientation setting's.
      */
     private boolean phone;
-    private static final String[] PORTRAIT_LAYOUTS = {"stacked", "top_only", "bottom_only"},
-            LANDSCAPE_LAYOUTS = {"large_top", "side_by_side", "top_only", "stacked"};
-    /** Sideways, a Gen 6 Pokemon game also has its one-screen layout (EmblemGames.oneScreen). */
-    private String[] landscapeLayouts() {
-        EmblemGames.Entry entry = EmblemGames.entry(getIntent().getStringExtra("game_id"));
-        if (entry == null || !EmblemGames.oneScreen(entry)) return LANDSCAPE_LAYOUTS;
-        String[] out = java.util.Arrays.copyOf(LANDSCAPE_LAYOUTS, LANDSCAPE_LAYOUTS.length + 1);
-        out[LANDSCAPE_LAYOUTS.length] = "one_screen";
-        return out;
-    }
+    /**
+     * The layouts offered for each way a phone is held, in the layout button's order. One screen works for every game:
+     * a Gen 6 Pokemon game's scenes (EmblemGames.oneScreen) also decide when its touch screen shows.
+     */
+    private static final String[] PORTRAIT_LAYOUTS = {"stacked", "top_only", "bottom_only", "picture_in_picture"},
+            LANDSCAPE_LAYOUTS = {"large_top", "side_by_side", "top_only", "stacked", "picture_in_picture", "one_screen"};
     /** the touch controls' windows; hidden ones also stop taking touches, which then reach the game. */
     private final java.util.List<TouchControls.PartView> touchParts = new java.util.ArrayList<>();
     private TouchEditor touchEditor;
@@ -573,18 +588,69 @@ public final class Game extends NativeActivity {
         String saved = Exalt.prefs(this).getString(PORTRAIT_LAYOUT_PREF, null);
         return saved != null && NATIVE_LAYOUTS.contains(saved) ? saved : "stacked";
     }
-    /** The touch controls' layout button: the next layout for the way the phone is held now, kept for next time. */
+    /** The layouts offered now: on a phone those for the way it is held, elsewhere every one. */
+    String[] layoutChoices() {
+        if (!phone) return NATIVE_LAYOUTS.toArray(new String[0]);
+        return upright() ? PORTRAIT_LAYOUTS : LANDSCAPE_LAYOUTS;
+    }
+    /** The layout the screens have now (a second display aside, which takes the bottom screen whatever it is). */
+    String layout() { return phone ? phoneLayout(upright()) : (String) settings.values.get("layout"); }
+    /** The touch controls' layout button: the next layout offered now. */
     private void nextLayout() {
-        boolean upright = upright();
-        String[] cycle = upright ? PORTRAIT_LAYOUTS : landscapeLayouts();
-        String next = cycle[(java.util.Arrays.asList(cycle).indexOf(phoneLayout(upright)) + 1) % cycle.length];
+        String[] cycle = layoutChoices();
+        useLayout(cycle[(java.util.Arrays.asList(cycle).indexOf(layout()) + 1) % cycle.length]);
+    }
+    /** A layout from now on, kept for next time: on a phone for the way it is held now (phoneLayout). */
+    void useLayout(String next) {
+        if (!NATIVE_LAYOUTS.contains(next)) throw new IllegalArgumentException("Not a layout: " + next);
+        boolean upright = phone && upright();
         if (upright) Exalt.prefs(this).edit().putString(PORTRAIT_LAYOUT_PREF, next).apply();
-        else {
-            settings.values.put("layout", next);
-            try { settings.save(this); } catch (RuntimeException e) { showNativeMessage("The layout was not kept: " + e.getMessage()); }
-        }
+        else keep("layout", next);
         nativeCommand(LAYOUT | ((NATIVE_LAYOUTS.indexOf(next) | (upright ? 8 : 0)) << 4));
         updateTouchVisibility();
+    }
+    /** A setting as this launch has it now (the sidebar's live ones change during play). */
+    Object setting(String key) { return settings.values.get(key); }
+    /** The size and place of the One screen popup, or of Picture in picture, from now on (settings.rs POPUP_SIZES, PICTURE_SIZES). */
+    void useInset(boolean picture, int size, String place) {
+        if (!INSET_PLACES.contains(place)) throw new IllegalArgumentException("Not a place: " + place);
+        keep(picture ? "pip_size" : "popup_size", size);
+        keep(picture ? "pip_place" : "popup_place", place);
+        nativeCommand(INSET | ((size | INSET_PLACES.indexOf(place) << 7 | (picture ? 1 << 10 : 0)) << 4));
+    }
+    /** The 3D's resolution (1 to 4 times the console's) and the half-resolution bottom screen, from now on: the renderer
+     *  starts again with the game running on (bridge.rs decode). The sidebar saves both. */
+    void useResolution(int scale, boolean halfBottom) {
+        if (scale < 1 || scale > 4) throw new IllegalArgumentException("Not a resolution: " + scale);
+        nativeCommand(RESOLUTION | ((scale | (halfBottom ? 8 : 0)) << 4));
+    }
+    /** Swap A/B and X/Y on a controller, and Start skipping Gen 7 cutscenes, from now on (bridge.rs decode). The sidebar
+     *  saves both. */
+    void useControls(boolean swapFaceButtons, boolean skipCutscenes) {
+        nativeCommand(CONTROLS | (((swapFaceButtons ? 1 : 0) | (skipCutscenes ? 2 : 0)) << 4));
+    }
+
+    /** The on-screen controls' switches (touch_controls, touch_screen_button, touch_auto_hide) from now on. */
+    void useTouchSwitch(String key, boolean on) {
+        keep(key, on);
+        if (key.equals("touch_auto_hide")) { updateTouchVisibility(); return; }
+        releaseTouchControls();
+        for (TouchControls.PartView view : touchParts) if (panels.remove(view)) getWindowManager().removeView(view);
+        touchParts.clear();
+        if (settings.flag("touch_controls") || settings.flag("touch_screen_button")) addTouchControls();
+        updateTouchVisibility();
+    }
+    /**
+     * A setting changed during play, in this launch's copy and saved: into the saved settings as they are now, so
+     * what the sidebar saved for the next start is kept.
+     */
+    private void keep(String key, Object value) {
+        settings.values.put(key, value);
+        try {
+            GameSettings saved = GameSettings.load(this, getIntent().getStringExtra("game_id"));
+            saved.values.put(key, value);
+            saved.save(this);
+        } catch (RuntimeException e) { showNativeMessage("The change was not kept: " + e.getMessage()); }
     }
     /** The touch controls' rotate button: the other way round, held there until the game closes. */
     private void rotate() {
@@ -604,23 +670,28 @@ public final class Game extends NativeActivity {
         java.util.Map<TouchControls.Part, TouchControls.Place> places = TouchControls.arrangement(this, upright());
         android.graphics.Rect window = getWindowManager().getCurrentWindowMetrics().getBounds();
         for (TouchControls.Part part : TouchControls.Part.values()) {
-            // rotating and changing the layout are the phone's (one screen); the Touch screen button has a setting of its own
+            // rotating and changing the layout are the phone's (one screen); the Touch screen button has a setting of its
+            // own, and shows only in One screen (partInLayout), which can be chosen during play
             if (part == TouchControls.Part.TOOLS && !phone) continue;
-            boolean wanted = part == TouchControls.Part.TOUCH_SCREEN ? settings.flag("touch_screen_button") && oneScreenPossible() : settings.flag("touch_controls");
+            boolean wanted = part == TouchControls.Part.TOUCH_SCREEN ? settings.flag("touch_screen_button") : settings.flag("touch_controls");
             if (!wanted) continue;
             TouchControls.PartView view = new TouchControls.PartView(this, part, sink, true);
             int[] f = TouchControls.frame(part, places.get(part), window.width(), window.height(), getResources().getDisplayMetrics().density);
             touchParts.add(view);
             panel(view, android.view.Gravity.TOP | android.view.Gravity.LEFT, true, f[2], f[3], f[0], f[1]);
         }
-        // after the windows are added (panel posts): the phone may have turned since, with no configuration change left to place them
+        // after the windows are added (panel posts): the phone may have turned since, with no configuration change left to
+        // place them; it also gives them the player's opacity and vibration
         getWindow().getDecorView().post(this::placeTouchControls);
     }
     /** The touch controls where the arrangement for the way the phone is held puts them (after a turn or the editor). */
     private void placeTouchControls() {
         java.util.Map<TouchControls.Part, TouchControls.Place> places = TouchControls.arrangement(this, upright());
         android.graphics.Rect window = getWindowManager().getCurrentWindowMetrics().getBounds();
+        float opacity = TouchControls.opacity(this);
+        boolean haptics = TouchControls.haptics(this);
         for (TouchControls.PartView view : touchParts) {
+            view.setAlpha(opacity); view.haptics = haptics;
             if (!(view.getLayoutParams() instanceof WindowManager.LayoutParams) || !view.isAttachedToWindow()) continue;
             WindowManager.LayoutParams params = (WindowManager.LayoutParams) view.getLayoutParams();
             int[] f = TouchControls.frame(view.part, places.get(view.part), window.width(), window.height(), getResources().getDisplayMetrics().density);
@@ -628,23 +699,27 @@ public final class Game extends NativeActivity {
             getWindowManager().updateViewLayout(view, params);
         }
     }
-    /** Whether the screens can be in the One screen layout: on a phone sideways where the game has it, elsewhere when it is the game's layout. */
-    private boolean oneScreenPossible() {
-        return phone ? java.util.Arrays.asList(landscapeLayouts()).contains("one_screen") : "one_screen".equals(settings.values.get("layout"));
+
+    /** Whether a group belongs to the layout the screens have now: the Touch screen button only to One screen. */
+    private boolean partInLayout(TouchControls.Part part) {
+        return part != TouchControls.Part.TOUCH_SCREEN || "one_screen".equals(layout());
     }
-    /** Whether a group shows in the layout the screens have now: the Touch screen button only in One screen. */
+    /** Whether a group shows now: in the layout, and not hidden by the player for the way the device is held. */
     private boolean partShown(TouchControls.Part part) {
-        return part != TouchControls.Part.TOUCH_SCREEN || "one_screen".equals(phone ? phoneLayout(upright()) : settings.values.get("layout"));
+        return partInLayout(part) && !TouchControls.hidden(this, upright()).contains(part);
     }
     private void releaseTouchControls() {
         for (TouchControls.PartView view : touchParts) view.release();
         touchMask = 0; nativeTouch(0, -1, -1);
     }
-    /** Whether the touch controls are on for this game (the sidebar offers the editor then). */
+    /** Whether the touch controls are on for this game (the sidebar offers the editor then), hidden groups included. */
     boolean hasTouchControls() {
-        for (TouchControls.PartView view : touchParts) if (partShown(view.part)) return true;
+        for (TouchControls.PartView view : touchParts) if (partInLayout(view.part)) return true;
         return false;
     }
+
+    /** Whether the bottom screen is on a second display now, which leaves the layout to the top screen alone. */
+    boolean bottomOnSecondDisplay() { return !phone && settings.flag("dual_display") && GameSettings.hasSecondDisplay(this); }
     /** The sidebar's Edit touch controls, with the game paused: the editor over it, for the way the phone is held now. */
     void editTouchControls() {
         if (touchEditor != null || !hasTouchControls()) return;
@@ -652,8 +727,9 @@ public final class Game extends NativeActivity {
         // the editor arranges one orientation: the phone does not turn under it
         setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LOCKED);
         // the editor draws its own copies: the live ones under it would show the old places
+        // hidden groups too, so they can be shown again
         java.util.Set<TouchControls.Part> arranged = java.util.EnumSet.noneOf(TouchControls.Part.class);
-        for (TouchControls.PartView view : touchParts) if (partShown(view.part)) arranged.add(view.part);
+        for (TouchControls.PartView view : touchParts) if (partInLayout(view.part)) arranged.add(view.part);
         TouchEditor editor = new TouchEditor(this, upright(), arranged, saved -> {
             android.view.View shown = touchEditor; touchEditor = null;
             if (shown == null) return;
@@ -1010,7 +1086,9 @@ public final class Game extends NativeActivity {
         consoleStart();
         if (getIntent().getStringExtra("game_id") != null) try { states().settleQuick(); }
         catch (java.io.IOException e) { android.util.Log.w("Zakuro", "Could not put back a quick save set aside", e); }
+        String cleared = clearShadersAsked();
         super.onCreate(state);
+        if (cleared != null) android.widget.Toast.makeText(this, cleared, android.widget.Toast.LENGTH_LONG).show();
         palette=new Palette(this);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         fullscreen();
@@ -1126,12 +1204,27 @@ public final class Game extends NativeActivity {
             new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> application.startActivity(home));
         }
         if (pendingRestart != null) {
-            android.content.Intent next = pendingRestart;
+            android.content.Intent next = startsInFreshProcess(pendingRestart);
             pendingRestart = null;
             next.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
             android.content.Context application = getApplicationContext();
             new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> GameLaunch.start(application, next));
         }
+    }
+    /**
+     * The launch that starts the game again. OpenGL ES starts once a process (zakuro-gpu Gles::new), so a game drawn
+     * with it starts again from the picker, which ends this process first (GamePicker.EXTRA_RESTART). The picker launch
+     * keeps the saved settings but not a shader clearing (CLEAR_SHADERS), Vulkan's alone.
+     */
+    private android.content.Intent startsInFreshProcess(android.content.Intent next) {
+        String json = next.getStringExtra("advanced");
+        try {
+            if (!exalt || json == null || !new org.json.JSONObject(json).optBoolean("gles_renderer")) return next;
+        } catch (org.json.JSONException e) {
+            throw new IllegalStateException("The launch settings of " + next.getStringExtra("game_id") + " are not JSON", e);
+        }
+        String id = next.getStringExtra("game_id");
+        return new android.content.Intent(this, GamePicker.class).putExtra(GamePicker.EXTRA_LAUNCH, id).putExtra(GamePicker.EXTRA_RESTART, id);
     }
     @Override public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);

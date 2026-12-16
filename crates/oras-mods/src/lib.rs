@@ -17,6 +17,9 @@ const SUN: u64 = 0x0004_0000_0016_4800;
 const MOON: u64 = 0x0004_0000_0017_5E00;
 const ULTRA_SUN: u64 = 0x0004_0000_001B_5000;
 const ULTRA_MOON: u64 = 0x0004_0000_001B_5100;
+/// the program IDs the X and Y Legacy patcher gives its builds.
+const X_LEGACY: u64 = 0x0004_0000_0E4C_3100;
+const Y_LEGACY: u64 = 0x0004_0000_0E4C_3200;
 
 /// Native 60 fps: a picture on the refresh the game draws nothing on, with the state halfway
 /// between two of its ticks (docs/oras-60fps-research.md). Written at Alpha Sapphire's addresses.
@@ -100,6 +103,9 @@ pub fn overrides(program_id: u64) -> Vec<(&'static str, String)> {
             vec![("native60.c", text)]
         }
         POKEMON_X | POKEMON_Y => vec![("native60.c", XY_NATIVE60.to_owned())],
+        // Legacy's code is X/Y 1.5's in place (0.16 % of words changed, none within 1 KB of an override's
+        // address), so it takes 1.5's file though it is built from the cartridge with no update
+        X_LEGACY | Y_LEGACY => vec![("native60.c", XY_UPDATE_NATIVE60.to_owned())],
         ULTRA_SUN => vec![("native60.c", ULTRA_SUN_NATIVE60.to_owned()), ("start_skip.c", ULTRA_START_SKIP.to_owned())],
         ULTRA_MOON => vec![("native60.c", ULTRA_MOON_NATIVE60.to_owned()), ("start_skip.c", ULTRA_START_SKIP.to_owned())],
         SUN | MOON => vec![("native60.c", SUN_MOON_NATIVE60.to_owned()), ("start_skip.c", SUN_MOON_START_SKIP.to_owned())],
@@ -153,5 +159,13 @@ mod tests {
         }
         assert_ne!(update_overrides(ALPHA_SAPPHIRE, ORAS_UPDATE), update_overrides(OMEGA_RUBY, ORAS_UPDATE));
         assert!(update_overrides(0x0004_0000_000E_DF00, 34).is_empty()); // Smash
+    }
+
+    #[test]
+    fn xy_legacy_gets_xy_1_5s_addresses() {
+        let legacy = overrides(X_LEGACY);
+        assert_eq!(legacy, overrides(Y_LEGACY));
+        assert_eq!(legacy, update_overrides(POKEMON_X, XY_UPDATE));
+        assert_ne!(legacy, overrides(POKEMON_X));
     }
 }

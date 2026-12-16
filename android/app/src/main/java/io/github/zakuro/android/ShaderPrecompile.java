@@ -113,6 +113,28 @@ final class ShaderPrecompile {
         }
     }
 
+    /** The game's shader cache in files/cache/zakuro: compiled pipelines, what they were precompiled for, the pipelines it used, its vertex programs. */
+    private static final String[] CACHE_FILES = {"pipelines/%s.bin", "pipelines/%s.precompiled", "pipelines/%s.keys", "programs/%s.bin"};
+
+    /**
+     * Deletes the game's shader cache, so its next start compiles every shader again; says what it freed. The game
+     * must not be running: it writes the cache as it closes.
+     */
+    static String clearCache(Context c, String id) throws IOException {
+        String program = GameKey.programId(id).toUpperCase(java.util.Locale.ROOT);
+        long bytes = 0;
+        boolean any = false;
+        for (String name : CACHE_FILES) {
+            java.io.File cache = new java.io.File(c.getFilesDir(), "cache/zakuro/" + String.format(java.util.Locale.ROOT, name, program));
+            if (!cache.isFile()) continue;
+            long length = cache.length();
+            if (!cache.delete()) throw new IOException("Could not delete " + cache + ".");
+            bytes += length;
+            any = true;
+        }
+        return any ? "Shader cache cleared (" + (bytes + 1023) / 1024 + " KB)." : "No shader cache to clear.";
+    }
+
     /** Whether a run now would have nothing to do. May read files: not on the UI thread. */
     static boolean current(Context c, String id) throws IOException {
         Bundle request = request(c, id);

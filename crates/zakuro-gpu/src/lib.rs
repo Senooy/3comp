@@ -18,6 +18,7 @@ pub mod pack;
 pub mod raster;
 pub mod registers;
 mod bottom_layer;
+mod right_eye;
 pub mod renderer;
 pub mod shader;
 pub mod state;
@@ -28,7 +29,7 @@ use format::ColorFormat;
 pub use bottom_layer::bottom_scale;
 pub use interpolation::Matches;
 use registers::*;
-pub use backend::{layout, place, GpuScreen, Overlay, Panel, OverlayMesh, OverlayTexture, OverlayVertex, PresentError, Presenter, ScreenFilter, ScreenImage, ScreenLayout, ScreenOrientation, Shown, Stereo, StereoMode, Viewport};
+pub use backend::{layout, place, Anchor, GpuScreen, Inset, Overlay, Panel, OverlayMesh, OverlayTexture, OverlayVertex, PresentError, Presenter, ScreenFilter, ScreenImage, ScreenLayout, ScreenOrientation, Shown, Stereo, StereoMode, Viewport};
 pub use renderer::{DrawCall, Renderer, RendererKind, SoftwareRenderer};
 #[cfg(feature = "vulkan")]
 pub use device::SharedDevice;
@@ -320,6 +321,10 @@ pub struct Gpu {
     /// copy the left picture there every frame even with the 3D off, a whole
     /// screen at the render scale for nothing.
     pub right_eye_shown: bool,
+    /// the right eye's draws are left out too while it is not shown, in the
+    /// games found to draw a picture of its own for it (right_eye.rs)
+    pub skip_unshown_right_eye: bool,
+    right_eye: right_eye::RightEye,
 
     frame_skip: frame_skip::FrameSkip,
 
@@ -380,6 +385,8 @@ impl Gpu {
             pending_jump: None,
             framebuffers: [FramebufferConfig::default(); 2],
             right_eye_shown: true,
+            skip_unshown_right_eye: true,
+            right_eye: right_eye::RightEye::default(),
             frame_skip: frame_skip::FrameSkip::default(),
             command_lists: 0,
             draw_calls: 0,
@@ -427,7 +434,11 @@ impl Gpu {
         let target = memory.translate(target);
         let format = ColorFormat::from_color_buffer((self.internal[REG_COLOR_BUFFER_FORMAT] >> 16) & 7);
         let length = bottom_layer::pixels(self.internal[REG_FRAMEBUFFER_DIMENSIONS]) * format.bytes_per_pixel() as u32;
-        self.frame_skip.skips_draw(target..target.saturating_add(length))
+        let lines = raster::viewport(&self.internal).map_or(0.0, |(_, _, _, height)| height);
+        let unshown = self.skip_unshown_right_eye && !self.right_eye_shown;
+        let right_eye = self.right_eye.skips_draw(target, lines, unshown);
+        // the frame skip keeps its own count of what was left undrawn
+        self.frame_skip.skips_draw(target..target.saturating_add(length)) || right_eye
     }
 
     fn prepare_bottom_draw<M: GpuMemory>(&mut self, memory: &M) -> Option<bottom_layer::Saved> {
@@ -512,6 +523,8 @@ impl Gpu {
             _ => return,
         };
         self.frame_skip.swapped(screen as usize, left);
+        let lines = if screen == 0 { 400 } else { 320 };
+        self.right_eye.given(screen == 0, left, right, stride.saturating_mul(lines));
         // the picture meant for this buffer was left undrawn: the screen stays on the one it shows
         if self.frame_skip.holds_no_picture(left) {
             return;
@@ -615,6 +628,14 @@ impl Gpu {
         output_dimensions: u32,
         flags: u32,
     ) {
+        let output_bytes = (output_dimensions & 0xFFFF) * (output_dimensions >> 16) * ColorFormat::from_raw((flags >> 12) & 7).bytes_per_pixel() as u32;
+        let output = output_paddr..output_paddr.saturating_add(output_bytes);
+        if self.right_eye.transferred(memory.translate(input_paddr), output.clone()) {
+            // its draws were left out for the right eye's: the screen keeps the picture it has
+            log::debug!("display transfer to the left eye of a picture left undrawn for the right eye's left out");
+            self.frame_skip.transfer_left_out(output);
+            return;
+        }
         if !self.right_eye_shown && self.framebuffers[0].is_right_buffer(output_paddr) {
             log::debug!("display transfer into the right eye's buffer 0x{output_paddr:08X} left out, nothing shows it");
             return;
@@ -696,6 +717,7 @@ impl Gpu {
                 input: input_base,
                 output: output_base,
                 input_width,
+                input_height,
                 output_width,
                 output_height,
                 copy: (copy_width, copy_height),
@@ -980,6 +1002,10 @@ impl Gpu {
             self.scout(memory, paddr, size);
         }
         self.run_command_list(memory, renderer, paddr, size);
+        #[cfg(feature = "vulkan")]
+        if let Some(hardware) = self.resources.hardware.as_ref() {
+            hardware.flush_draws();
+        }
         // work the real walk did not take is left undone, or finishes on
         // its own where a thread started on it
         self.ahead.clear();
@@ -1043,8 +1069,56 @@ impl Gpu {
         let shaded = if hardware.shades() { "" } else { ", vertices shaded on the CPU," };
         let direct = if hardware.direct() { ", shown straight from the GPU," } else { "" };
         let name = format!("{} at {scale}x{shaded}{direct}", hardware.name());
-        self.resources.hardware = Some(hardware);
+        self.resources.hardware = Some(hardware.into());
         Ok(name)
+    }
+
+    /// draws on the host's GPU through OpenGL ES rather than Vulkan, in a
+    /// context of its own, the pictures read back for the presenter to show.
+    /// what only the Vulkan renderer does is off, see raster::host_gpu.
+    #[cfg(feature = "gles")]
+    pub fn enable_gles_renderer(&mut self, scale: u32) -> Result<String, String> {
+        let mut gpu = raster::host_gpu::HostGpu::from(raster::gles::Gles::new()?);
+        let scale = gpu.set_scale(scale);
+        let name = format!("{} at {scale}x, vertices shaded on the CPU", gpu.name());
+        self.resources.hardware = Some(gpu);
+        Ok(name)
+    }
+
+    /// draws at another scale from now on, with the title running on: what
+    /// the host's GPU drew comes down into memory, the renderer goes, and one
+    /// at the new scale starts on the device given, making its surfaces again
+    /// from memory as after a saved state's load. half_bottom: see
+    /// set_half_res_bottom. says the new renderer's name. when it can't
+    /// start, the old scale starts again and the error says so.
+    #[cfg(feature = "vulkan")]
+    pub fn restart_hardware_renderer<M: GpuMemory>(
+        &mut self,
+        memory: &mut M,
+        scale: u32,
+        half_bottom: bool,
+        device: Option<std::sync::Arc<SharedDevice>>,
+        title: Option<u64>,
+    ) -> Result<String, String> {
+        let Some(old_scale) = self.resources.hardware.as_ref().map(|hardware| hardware.scale()) else {
+            return Err("the 3D isn't drawn on the GPU, so its resolution can't change".into());
+        };
+        // its surfaces are made at the scale it started with, and it is the
+        // one renderer of the process (Gles::new)
+        #[cfg(feature = "gles")]
+        if matches!(self.resources.hardware, Some(raster::host_gpu::HostGpu::Gles(_))) {
+            return Err("OpenGL ES keeps the resolution the game started with, the new one is used when the game starts again".into());
+        }
+        self.write_back_all(memory);
+        self.forget_drawing();
+        // the old renderer goes first: its drop waits for the GPU and saves
+        // the pipelines it compiled, which the new one reads
+        self.resources.hardware = None;
+        self.half_res_bottom = half_bottom;
+        self.enable_hardware_renderer(scale, device.clone(), title).map_err(|error| match self.enable_hardware_renderer(old_scale, device, title) {
+            Ok(_) => format!("the GPU could not draw at {scale}x ({error}), so it draws at {old_scale}x again"),
+            Err(again) => format!("the GPU could not draw at {scale}x ({error}) nor at {old_scale}x again ({again}), so the 3D is drawn on the CPU"),
+        })
     }
 
     /// draws the texture pack's pictures in place of the textures they
