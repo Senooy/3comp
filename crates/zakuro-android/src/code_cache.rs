@@ -17,7 +17,7 @@ use sha2::{Digest, Sha256};
 
 /// The 3dsrecomp revision zakuro-android's Cargo.toml pins (a test checks they agree): it decides the
 /// generated C and the compiler flags 3dsrecomp adds, so it is part of every key and identity.
-pub(crate) const RECOMP_REV: &str = "a131b19cbd982fa5ced85a6aba4f3fbcdf6d6dde";
+pub(crate) const RECOMP_REV: &str = "d039c0a1554ee9cdfe8919dba778e2ffc37eac59";
 
 /// What a kept object is named with, before ".o": its key, 64 hex digits.
 const OBJECT_EXTENSION: &str = "o";

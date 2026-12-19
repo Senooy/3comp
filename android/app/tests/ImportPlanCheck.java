@@ -294,6 +294,17 @@ public final class ImportPlanCheck {
         try (SeekableByteChannel file = new SparseChannel(new Blob(cartridge, cartridge.length))) {
             check(TITLE.equals(ImportPlan.title(file)), "Valid NCSD executable rejected");
         }
+        // the header's extra data ID, or with attribute 2 this title's unique ID when it is among the six 20-bit ones
+        check(extdata(cartridge) == null, "Extra data for a game without any");
+        u32(cartridge, 512 + 0x430, 0x1794);
+        check("0000000000001794".equals(extdata(cartridge)), "Wrong extra data ID");
+        cartridge[512 + 0x44f] = 2;
+        check(extdata(cartridge) == null, "Another game's extra data taken for this one's");
+        u32(cartridge, 512 + 0x440, 0xb0001263); u32(cartridge, 512 + 0x444, 1);
+        check("0000000000001B00".equals(extdata(cartridge)), "Extra data ID not found among the accessible ones");
+    }
+    private static String extdata(byte[] rom) throws Exception {
+        try (SeekableByteChannel file = new SparseChannel(new Blob(rom, rom.length))) { return ImportPlan.extdata(file); }
     }
     private static void rejectedPng(byte[] bytes, String label) throws Exception {
         Tree tree = valid(); tree.blobs.get("texture").prefix = bytes; tree.blobs.get("texture").length = bytes.length;

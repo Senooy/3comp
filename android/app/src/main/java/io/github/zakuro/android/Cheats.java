@@ -38,11 +38,9 @@ final class Cheats {
     private Cheats() { }
 
     /** What the cheats screens say under the list. */
-    static final String NOTE = "Cheats change the game's memory while it runs: Action Replay and Gateway codes, and Luma's. The list "
-            + "holds the cheats database's codes for this game; a code is made for one release and version of it, and one made "
-            + "for another can crash the game or harm a save, so back up your saves first. Codes turned off leave what they "
-            + "changed. Import reads a Citra cheat file ([Name] above each code) or a Luma cheats.txt. Changes take effect "
-            + "when the game next starts.";
+    static final String NOTE = "Action Replay, Gateway and Luma codes. A code made for another release or version can crash "
+            + "the game or harm a save, so back up first. Turning a code off doesn't undo what it changed. Import takes a "
+            + "Citra cheat file or a Luma cheats.txt. Changes apply at the next start.";
 
     /** One cheat of the list. */
     static final class Cheat {

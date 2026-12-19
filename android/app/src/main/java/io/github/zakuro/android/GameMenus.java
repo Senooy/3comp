@@ -16,9 +16,9 @@ import java.util.List;
  * What the picker's windows offer for one installed game, over the same helpers its page and the in-game menu use:
  * <ul>
  * <li>Options (X): its saves (export, restore, Azahar, undo), its update (download, install, remove), what EmblemDS adds
- * (16:9, combat speed, No glow, Naga's Tear, HD textures; Pokémon's built-in 60 fps), swapping A/B and X/Y, frame
- * generation, New 3DS mode, its GPU driver and shaders (choose, import, precompile, clear), its cheats; the picker adds
- * the game's name, page and files;
+ * (16:9, combat speed, No glow, Naga's Tear, HD textures; Pokémon's built-in 60 fps), its overlays, touch controls,
+ * controller (with its button mapping) and audio, frame generation, New 3DS mode, its GPU driver and shaders (choose,
+ * import, precompile, clear), its cheats; the picker adds the game's name, page and files;
  * <li>Mods (Y): its mods (on, off, import, remove), its HD texture pack, and HD movies for Fire Emblem.
  * </ul>
  * A job (an import, a restore) runs on a worker; while it runs the window shows only its progress (and Stop, where it
@@ -43,6 +43,8 @@ final class GameMenus {
         Activity activity();
         /** Draw the open window's lines again (keeping the pointed-at one). */
         void refresh();
+        /** Draw them again with the first one pointed at, for a list that takes another's place. */
+        void refill();
         /** The game's page (ExaltHome), for what only it does: setting up again, rebuilding, removing an update. */
         void openPage(String id);
         /** Start the game, as its cart would. */
@@ -70,6 +72,8 @@ final class GameMenus {
     private String saidFor;
     /** The Mods window lists its mods with Remove instead of on/off. */
     private boolean removing;
+    /** The Options window lists the controller bindings in place of its other lines. */
+    private boolean binding;
     private ModImport.Answer pendingImport;
     /** A closing window invalidates any later questions from that import. */
     private int windowGeneration;
@@ -105,14 +109,16 @@ final class GameMenus {
     void reset() {
         windowGeneration++;
         removing = false;
+        binding = false;
         cheatsFor = null;
         online = null;
         dismissQuestion();
     }
 
-    /** B steps out of a question first, then out of Remove mode. */
+    /** B steps out of a question first, then out of the button mapping or Remove mode. */
     boolean back() {
         if (question != null) dismissQuestion();
+        else if (binding) { closeBindings(); return true; }
         else if (removing) removing = false;
         else if (online != null) {
             // out of a mod's files or the choice of page to the list, then out of the list
@@ -138,12 +144,13 @@ final class GameMenus {
 
     // --- the windows ------------------------------------------------------------------------------------
 
-    /** Returns true when a job or a question took the whole window (the picker adds nothing of its own then). */
+    /** Returns true when a job, a question or the button mapping took the whole window (the picker adds nothing of its own then). */
     boolean fillOptions(Lines out, String id) {
         if (fillState(out, id)) return true;
         Context c = host.activity();
         EmblemGames.Entry entry = EmblemGames.entry(id);
         GameSettings s = GameSettings.load(c, id);
+        if (binding) { fillBindings(out, id, s); return true; }
 
         out.heading("Saves", "picker/icon_saves.png");
         out.action("Export saves", () -> pick(id, SaveTransfer.exportPick(id), EXPORT_SAVES));
@@ -160,6 +167,8 @@ final class GameMenus {
             out.heading("Enhancements", "picker/icon_widescreen.png");
         if (entry.wide != null) out.setting("16:9 widescreen", onOff(Exalt.wide(s, entry)),
                 () -> setting(id, t -> Exalt.setWide(t, entry, !Exalt.wide(t, entry))));
+        if (entry == EmblemGames.MAJORAS_MASK && !hasUpdate(c, id))
+            out.say("Its 16:9 needs update 1.1. Without it the game stays 5:3.");
         if (entry.combat.length > 0) {
             int speed = Exalt.combat(s, entry);
             out.setting("Combat", speed == 0 ? "30 fps (original)" : entry.combat[speed - 1][0],
@@ -179,14 +188,15 @@ final class GameMenus {
         }
         if (entry.pokemon) {
             String update = EmblemGames.supportedUpdate(entry);
-            out.say(!hasUpdate(c, id) ? "60 fps is built into the game's code."
-                    : update != null ? "60 fps is built into the game's code, for the cartridge release and update " + update + "."
-                    : "60 fps is built into the game's code, and is off while an update is installed.");
+            out.say(!hasUpdate(c, id) ? "60 fps is built in."
+                    : update != null ? "60 fps is built in, for the cartridge release and update " + update + "."
+                    : "60 fps is built in, but off while an update is installed.");
         }
         if (textures) out.setting("HD textures", onOff(s.textures), () -> setting(id, t -> t.textures = !t.textures));
 
-        out.heading("Controls", "picker/icon_options.png");
-        out.setting("Swap A/B and X/Y", onOff(s.swapsFaceButtons()), () -> setting(id, t -> t.swapFaceButtons(!t.swapsFaceButtons())));
+        fillOverlays(out, id, s);
+        fillControls(out, id, s);
+        fillAudio(out, id, s);
 
         // lsfg-vk with the player's own Lossless.dll (LosslessImport); the game reads these as it starts
         out.heading("Frame generation", "picker/icon_60fps.png");
@@ -206,7 +216,7 @@ final class GameMenus {
         out.heading("GPU driver and shaders", "picker/icon_driver.png");
         out.setting("Renderer", s.flag("gles_renderer") ? "OpenGL ES" : "Vulkan",
                 () -> setting(id, t -> t.values.put("gles_renderer", !t.flag("gles_renderer"))));
-        out.say(GameSettings.GLES_NOTE + " Takes effect when the game starts.");
+        out.say(GameSettings.GLES_NOTE + " Applies at the next start.");
         List<String[]> drivers = Sidebar.installedDrivers(c);
         String driver = "System";
         if (s.flag("custom_driver")) for (String[] d : drivers) if (d[0].equals(s.driver)) driver = d[1].trim();
@@ -218,6 +228,109 @@ final class GameMenus {
 
         fillCheats(out, id);
         return false;
+    }
+
+    private void fillOverlays(Lines out, String id, GameSettings s) {
+        Context c = host.activity();
+        out.heading("Overlays", "picker/icon_options.png");
+        // the window draws "On" and "Off" as a switch, and this has more levels than that
+        int level = Exalt.perfLevel(c);
+        out.setting("Performance monitor (all games)", level == 0 ? "Hidden" : Exalt.PERF_LEVELS[level], () -> {
+            Exalt.setPerfLevel(c, (Exalt.perfLevel(c) + 1) % Exalt.PERF_LEVELS.length);
+            host.refresh();
+        });
+        flag(out, id, s, "Device HUD", "device_hud");
+        for (String[] shown : new String[][] {{"Clock", "show_clock"}, {"Battery level", "show_battery"}}) {
+            if (!s.flag("device_hud")) flag(out, id, s, shown[0], shown[1]);
+            else out.setting(shown[0], "In the HUD", () -> {
+                say(id, "Turn the Device HUD off to set these.");
+                host.refresh();
+            });
+        }
+        flag(out, id, s, "Detailed FPS and frame times", "show_fps");
+    }
+
+    /** The on-screen controls, then what the controller and its buttons do. */
+    private void fillControls(Lines out, String id, GameSettings s) {
+        Context c = host.activity();
+        out.heading("Touch controls", "picker/icon_options.png");
+        flag(out, id, s, "On-screen controls", "touch_controls");
+        flag(out, id, s, "Hide them while a controller is connected", "touch_auto_hide");
+        flag(out, id, s, "Touch screen button (One screen)", "touch_screen_button");
+        flag(out, id, s, "Show pause button", "show_pause_button");
+        flag(out, id, s, "Never miss a quick tap", "latch_short_presses");
+        out.action("Reset touch control layout (all games)", () -> ask(
+                "Reset the position, size and opacity of every game's touch controls?",
+                new String[] {"Reset", "Cancel"}, new Runnable[] {() -> {
+                    TouchControls.reset(c);
+                    say(id, "Touch controls reset.");
+                    host.refresh();
+                }, null}));
+
+        out.heading("Controller", "picker/icon_console.png");
+        out.action("Button mapping", () -> { binding = true; said = null; host.refill(); });
+        out.setting("Swap A/B and X/Y", onOff(s.swapsFaceButtons()), () -> setting(id, t -> t.swapFaceButtons(!t.swapsFaceButtons())));
+        choice(out, id, s, "Left stick", "left_stick");
+        choice(out, id, s, "Right stick", "right_stick");
+        number(out, id, s, "Stick dead zone", "deadzone", GameSettings.DEADZONES, GameSettings.DEADZONE_NAMES);
+        number(out, id, s, "Touch cursor speed", "cursor_speed", GameSettings.CURSOR_SPEEDS, GameSettings.CURSOR_SPEED_NAMES);
+    }
+
+    private void fillAudio(Lines out, String id, GameSettings s) {
+        out.heading("Audio", "picker/icon_options.png");
+        flag(out, id, s, "Mute game audio", "mute");
+        number(out, id, s, "Game volume", "volume", GameSettings.VOLUMES, GameSettings.VOLUME_NAMES);
+        flag(out, id, s, "Keep sound in step with the picture", "audio_queue_managed");
+        flag(out, id, s, "Low-latency sound output", "low_latency_audio");
+    }
+
+    /** One line for each action, with the buttons bound to it. */
+    private void fillBindings(Lines out, String id, GameSettings s) {
+        out.heading("Button mapping", "picker/icon_console.png");
+        out.action("‹  Back to options", this::closeBindings);
+        for (String target : ControllerBindings.targets(s)) {
+            String name = SettingsDialog.label(target), keys = ControllerBindings.keys(s.controllerBindings, target);
+            boolean own = s.controllerBindings.containsValue(target);
+            out.setting(name, keys, () -> {
+                if (!own) capture(id, target);
+                else ask(name + " is on " + keys + ".", new String[] {"Add another button", "Clear", "Cancel"}, new Runnable[] {
+                        () -> { host.refresh(); capture(id, target); },
+                        () -> setting(id, t -> ControllerBindings.clear(target).to(t.controllerBindings)), null});
+            });
+        }
+        out.action("Reset controller bindings", () -> ask("Clear all button bindings for this game?",
+                new String[] {"Reset", "Cancel"}, new Runnable[] {() -> setting(id, t -> t.controllerBindings.clear()), null}));
+    }
+
+    private void closeBindings() {
+        binding = false;
+        said = null;
+        host.refill();
+    }
+
+    /** Waits for a physical button and binds it to the action. */
+    private void capture(String id, String target) {
+        Activity c = host.activity();
+        Palette palette = new Palette(c);
+        ControllerBindings.capture(c, palette.dialogTheme(), target, change -> setting(id, t -> change.to(t.controllerBindings)),
+                d -> { d.show(); palette.dialog(d, false); });
+    }
+
+    /** An On/Off line for a switch. */
+    private void flag(Lines out, String id, GameSettings s, String label, String key) {
+        out.setting(label, onOff(s.flag(key)), () -> setting(id, t -> t.values.put(key, !t.flag(key))));
+    }
+
+    /** A line that steps a setting through its own choices. */
+    private void choice(Lines out, String id, GameSettings s, String label, String key) {
+        String[] choices = GameSettings.setting(key).choices;
+        out.setting(label, SettingsDialog.label((String) s.values.get(key)), () -> setting(id, t ->
+                t.values.put(key, choices[(java.util.Arrays.asList(choices).indexOf(t.values.get(key)) + 1) % choices.length])));
+    }
+
+    /** A line that steps a number setting through the values offered for it. */
+    private void number(Lines out, String id, GameSettings s, String label, String key, float[] choices, String[] names) {
+        out.setting(label, LosslessImport.name(choices, names, s.number(key)), () -> setting(id, t -> next(t, key, choices)));
     }
 
     /** The game's cheats (Cheats): adding and importing first, then each one, on or off, and what cheats are. */
@@ -284,17 +397,17 @@ final class GameMenus {
             actions[i] = () -> changeCheats(id, () -> Cheats.remove(c, id, name));
         }
         labels[labels.length - 1] = "Cancel";
-        ask("Which of your cheats should go? The database's stay in the list: turn them off instead.", labels, actions);
+        ask("Remove which cheat?", labels, actions);
     }
 
     /** Asks, then removes the game with its files (GameRemoval). */
     void removeGame(String id) {
         Context c = host.activity().getApplicationContext();
         String name = EmblemGames.entry(id).name;
-        ask("Remove " + name + "? Its game file, DLC, update, mods, HD textures, HD movies and save states are deleted. Your in-game saves and settings are kept "
-                + "for when you set it up again." + (GameStorage.place(c, id) == GameStorage.Place.CARD_MISSING
-                ? "\n\nIts microSD card isn't in, so the files on the card stay there. Put the card in first to delete them too." : "")
-                + (id.equals(GamePicker.runningGame(c)) ? "\n\nIt is running: removing it ends it, and unsaved progress is lost." : ""),
+        ask("Remove " + name + "? Its game file, DLC, update, mods, HD textures, HD movies and save states are deleted. Your in-game saves and settings are kept."
+                + (GameStorage.place(c, id) == GameStorage.Place.CARD_MISSING
+                ? "\n\nIts microSD card isn't in, so the files on the card stay there." : "")
+                + (id.equals(GamePicker.runningGame(c)) ? "\n\nIt is running: unsaved progress will be lost." : ""),
                 // not changing: its question says save states are kept
                 new String[] {"Remove", "Cancel"}, new Runnable[] {() -> run(id, "Removing " + name + "…", () -> {
                     if (id.equals(GamePicker.runningGame(c))) GamePicker.endGame(c);
@@ -307,8 +420,8 @@ final class GameMenus {
     /** The game's update, installed from a file or removed on the game's page. */
     private void fillUpdate(Lines out, String id) {
         out.heading("Game update", "picker/icon_update.png");
-        out.action("Install an update from a file (on the game's page)", () -> host.openPage(id));
-        if (hasUpdate(host.activity(), id)) out.action("Remove the update (on the game's page)", () -> host.openPage(id));
+        out.action("Install an update from a file", () -> host.openPage(id));
+        if (hasUpdate(host.activity(), id)) out.action("Remove the update", () -> host.openPage(id));
     }
 
     void fillMods(Lines out, String id) {
@@ -318,7 +431,7 @@ final class GameMenus {
         List<Exalt.Layer> mods = Exalt.list(c, id);
         out.heading("Mods", "picker/icon_mods.png");
         if (removing) {
-            for (Exalt.Layer mod : mods) out.action("Remove " + mod.name, () -> ask("Remove " + mod.name + "? Import it again to get it back.",
+            for (Exalt.Layer mod : mods) out.action("Remove " + mod.name, () -> ask("Remove " + mod.name + "?",
                     new String[] {"Remove", "Cancel"}, new Runnable[] {() -> changing(id, "Removing " + mod.name + "…", () -> {
                         Exalt.delete(c, id, mod.name);
                         Exalt.apply(c, id);
@@ -333,7 +446,7 @@ final class GameMenus {
             Exalt.apply(c, id);
             return "Mods applied.";
         }));
-        if (Exalt.codePending(c, id)) out.action("Rebuild for these mods (on the game's page)", () -> host.openPage(id));
+        if (Exalt.codePending(c, id)) out.action("Rebuild for these mods", () -> host.openPage(id));
         out.action("Import from ZIP", () -> pick(id, new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
                 .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), PICK_MOD_ZIPS));
         out.action("Import from folder", () -> pick(id, new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
@@ -346,17 +459,17 @@ final class GameMenus {
         out.heading("HD textures", "picker/icon_hd_textures.png");
         if (hasTextures(c, id)) {
             out.setting("HD texture pack", onOff(GameSettings.load(c, id).textures), () -> setting(id, t -> t.textures = !t.textures));
-            out.action("Remove the texture pack", () -> ask("Remove every imported HD picture? Import the pack again to get them back.",
+            out.action("Remove the texture pack", () -> ask("Remove every imported HD picture?",
                     new String[] {"Remove", "Cancel"}, new Runnable[] {() -> changing(id, "Removing the texture pack…", () -> {
                         GameImport.removeTextures(c, id);
                         return "Texture pack removed.";
                     }), null}));
-        } else out.say("No texture pack: import one above (a folder or ZIP of pictures).");
+        } else out.say("No texture pack. Import one with the buttons above.");
 
         if (!EmblemGames.hasHdMovies(id)) return;
         out.heading("HD movies", "picker/icon_hd_movies.png");
         if (ExaltMovies.installed(c, id)) out.action("Remove the HD movies", () -> ask(
-                "Remove the HD movies? The game plays its own movies again. Import them from your video to get them back.",
+                "Remove the HD movies?",
                 new String[] {"Remove", "Cancel"}, new Runnable[] {() -> changing(id, "Removing the HD movies…",
                         () -> ExaltMovies.remove(c, id) ? "HD movies removed." : "No HD movies are installed."), null}));
         String why = ExaltMovies.unavailable();
@@ -403,9 +516,8 @@ final class GameMenus {
         catch (java.io.IOException e) { return false; } // not readable now (card out): nothing to show
     }
 
-    private static final String DRIVER_WARNING = "Changing the driver invalidates the game's shader cache: its shaders have to be "
-            + "rebuilt, and until they are, scenes can stutter the first time they appear. If you see graphical problems, try the "
-            + "system driver or another driver before reporting them.";
+    private static final String DRIVER_WARNING = "Its shaders must be rebuilt for the new driver, or scenes stutter as they first appear. "
+            + "Try another driver before reporting graphical problems.";
 
     /** The driver list as answers: the system's, then each imported one; the one in use does nothing. */
     private void chooseDriver(String id, List<String[]> drivers) {
@@ -459,8 +571,7 @@ final class GameMenus {
     /** Asks, then deletes the game's shader cache (ShaderPrecompile.clearCache), ending the game first if it runs. */
     private void clearShaders(String id) {
         Context c = host.activity().getApplicationContext();
-        ask("Clear the shader cache of " + EmblemGames.shownName(c, id) + "? Its shaders are compiled again as it plays, so scenes "
-                + "can stutter the first time they appear. Precompile shaders rebuilds them ahead of time.",
+        ask("Clear the shader cache of " + EmblemGames.shownName(c, id) + "? Scenes can stutter until its shaders are compiled again.",
                 new String[] {"Clear", "Cancel"}, new Runnable[] {
                         () -> changing(id, "Clearing the shader cache…", () -> ShaderPrecompile.clearCache(c, id)), null});
     }
@@ -660,9 +771,8 @@ final class GameMenus {
         if (o.files != null) {
             out.heading(o.mod.name, "picker/icon_mods.png");
             out.say((o.mod.author.isEmpty() ? "" : "By " + o.mod.author + ". ") + (o.mod.category.isEmpty() ? "" : o.mod.category + ". ")
-                    + "Choose the file to download and add. Mods are made by other players for a console or for Citra: one may not "
-                    + "fit this release of the game or 3comp.");
-            if (o.files.isEmpty()) out.say("This mod has no file to download here: its page may link to one kept elsewhere.");
+                    + "Mods are made for a console or for Citra: one may not fit this release of the game or 3comp.");
+            if (o.files.isEmpty()) out.say("No file to download here. Its page may link to one.");
             for (ModSearch.Download file : o.files) {
                 out.action(file.line() + (file.clean ? "" : "  ·  flagged by GameBanana's scan"), () -> askDownload(id, file));
                 if (!file.description.isEmpty()) out.say(file.description);
@@ -694,7 +804,7 @@ final class GameMenus {
         if (o.more) out.action("More", () -> moreOnline(id));
         out.action("Search by words", () -> askWords("Search " + o.site.name + "'s mods", "", words -> openOnline(id, words)));
         if (o.words != null) out.action("All mods", () -> openOnline(id, null));
-        out.action("Not the right game? Choose another", () -> findSites(id, EmblemGames.entry(id).name));
+        out.action("Choose a different game", () -> findSites(id, EmblemGames.entry(id).name));
         out.action("Close the online list", () -> { online = null; host.refresh(); });
     }
 
@@ -808,11 +918,10 @@ final class GameMenus {
     }
 
     private void askDownload(String id, ModSearch.Download file) {
-        if (!file.clean) { say(id, file.file + " was flagged by GameBanana's own scan, so 3comp does not download it."); host.refresh(); return; }
-        if (!file.supported()) { say(id, file.file + " is not a ZIP or 7z archive. Download it in a browser, unpack it and import its folder."); host.refresh(); return; }
+        if (!file.clean) { say(id, file.file + " was flagged by GameBanana's scan, so 3comp won't download it."); host.refresh(); return; }
+        if (!file.supported()) { say(id, file.file + " is not a ZIP or 7z archive. Unpack it yourself and import the folder."); host.refresh(); return; }
         if (file.size > ModSearch.MAX_DOWNLOAD) { say(id, file.file + " is too large to download here. Download it in a browser and import the file."); host.refresh(); return; }
-        ask("Download " + file.line() + " from GameBanana and add it to " + EmblemGames.entry(id).name + "? It is checked as an archive you "
-                + "pick yourself is. A mod that changes the game's code needs the code rebuilt, and can be switched off under Mods.",
+        ask("Download " + file.line() + " from GameBanana and add it to " + EmblemGames.entry(id).name + "? A mod that changes the game's code needs the code rebuilt.",
                 new String[] {"Download and add", "Cancel"}, new Runnable[] {() -> download(id, file), null});
     }
 

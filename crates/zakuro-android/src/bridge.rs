@@ -1,4 +1,5 @@
 //! Java calls only enqueue commands and input. The emulator stays on android_main.
+use crate::settings::Advanced;
 use android_activity::{AndroidApp, AndroidAppWaker};
 use jni::{
     objects::{JObject, JString},
@@ -83,6 +84,8 @@ struct State {
     second_touch: SecondTouch,
     /// the software keyboard's text and the button pressed, once typed.
     keyboard: Option<(String, usize)>,
+    /// The settings the menu last changed during play, until the runtime takes them (Advanced::take_live).
+    live_settings: Option<Box<Advanced>>,
 }
 static STATE: Mutex<State> = Mutex::new(State {
     commands: VecDeque::new(),
@@ -98,6 +101,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     second_changed: false,
     second_touch: SecondTouch { current: None, pending: None },
     keyboard: None,
+    live_settings: None,
 });
 
 pub struct Session;
@@ -108,6 +112,7 @@ impl Session {
         state.input = VirtualInput::default();
         state.waker = Some(app.create_waker());
         state.keyboard = None;
+        state.live_settings = None;
         Self
     }
 }
@@ -167,6 +172,33 @@ pub extern "system" fn Java_io_github_zakuro_android_Game_nativeKeyboard(
     state.keyboard = Some((text, button.max(0) as usize));
     if let Some(waker) = &state.waker {
         waker.wake();
+    }
+}
+
+/// The menu's settings changed during play, once since the last call.
+pub fn live_settings() -> Option<Box<Advanced>> {
+    STATE.lock().unwrap_or_else(|e| e.into_inner()).live_settings.take()
+}
+/// Game.useLiveSettings: the game's settings as the menu has them now, as the launch's JSON.
+#[no_mangle]
+pub extern "system" fn Java_io_github_zakuro_android_Game_nativeLiveSettings(
+    mut env: JNIEnv<'_>,
+    _: JObject<'_>,
+    json: JString<'_>,
+) {
+    let parsed = env
+        .get_string(&json)
+        .map_err(|e| format!("The menu's settings are unreadable: {e}"))
+        .and_then(|json| Advanced::parse(&String::from(json)));
+    match parsed {
+        Ok(settings) => {
+            let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+            state.live_settings = Some(Box::new(settings));
+            if let Some(waker) = &state.waker {
+                waker.wake();
+            }
+        }
+        Err(error) => log::error!("{error}; the change waits for the next start"),
     }
 }
 

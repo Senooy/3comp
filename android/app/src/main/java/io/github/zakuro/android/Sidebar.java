@@ -18,14 +18,13 @@ import java.util.*;
  * ExaltDS's in-game menu: a panel that slides in from the left (Back, or the controller's menu button), after Somniel's
  * sidebar. Plain Android views in a full-screen dialog over the game, which pauses while it is open.
  *
- * Grouped by what they change: overlays, screens, controls, fast forward, enhancements, graphics, system, the app and
- * the game. Live: the overlays, the screens' layout, the controls, fast forward and the half-res bottom screen (LIVE), the
- * resolution, and the game's name. The rest are saved at once and applied by "Apply and restart" (the game reads them at
- * start), marked AFTER_RESTART.
+ * Grouped by what they change: overlays, screens, touch controls, the controller, fast forward, audio, enhancements,
+ * graphics, system, the app and the game. Live: the overlays, the screens' layout, the controls and controller bindings,
+ * fast forward, mute and volume, and the half-res bottom screen (LIVE), the resolution, and the game's name. The rest are
+ * saved at once and applied by "Apply and restart" (the game reads them at start), marked AFTER_RESTART.
  */
 final class Sidebar {
     static final int PICK_MOD = 0x5100, PICK_DRIVER = 0x5101, PICK_CODE = 0x5102, PICK_ZIP = 0x5103, EXPORT_SAVES = 0x5104, IMPORT_SAVES = 0x5105, PICK_VIDEO = 0x5106, PICK_CHEATS = 0x5107, PICK_LOSSLESS = 0x5108;
-    private static final String[] PERF = {"Off", "FPS", "FPS + frame time", "FPS + frame time + temps"};
 
     private final Game game;
     private final String id;
@@ -33,7 +32,7 @@ final class Sidebar {
     private Dialog dialog;
     private FrameLayout root;
     private View scrim;
-    private LinearLayout panel, main, mods, drivers, cheats;
+    private LinearLayout panel, main, mods, drivers, cheats, bindings;
     /** The Screens part of main, filled again when the layout changes (fillScreens). */
     private LinearLayout screens;
     /** The Frame generation part of main, filled again after a Lossless.dll import (fillFrameGeneration). */
@@ -65,25 +64,27 @@ final class Sidebar {
     }
 
     /** The settings that take effect at once. */
-    private static final List<String> LIVE = java.util.Arrays.asList("device_hud", "fast_forward_max", "fast_forward_mode", "layout", "popup_size", "popup_place", "pip_size", "pip_place", "touch_controls", "touch_auto_hide", "touch_screen_button", "half_res_bottom", "button_mapping", "skip_cutscenes");
+    private static final List<String> LIVE = java.util.Arrays.asList("device_hud", "show_clock", "show_battery", "show_fps", "fast_forward_max", "fast_forward_mode", "layout", "popup_size", "popup_place", "pip_size", "pip_place", "touch_controls", "touch_auto_hide", "touch_screen_button", "show_pause_button", "half_res_bottom", "button_mapping", "left_stick", "right_stick", "deadzone", "cursor_speed", "mute", "volume", "skip_cutscenes");
     /** The sizes offered for the One screen popup and Picture in picture, in percent (settings.rs POPUP_SIZES, PICTURE_SIZES). */
     private static final int[] POPUP_SIZES = {50, 60, 75, 90, 100}, PICTURE_SIZES = {25, 30, 35, 45, 60};
     /** After a setting, or a section's title, whose change waits for Apply and restart. */
     private static final String AFTER_RESTART = " (after restart)";
     private static final String DRIVERS_PAGE = "GPU driver and shaders";
 
-    /** The settings that need a restart; the live ones are left out (each as its default). */
+    /** The settings that need a restart; the live ones are left out (each as its default, the bindings as none). */
     private static String snapshot(GameSettings s) {
         java.util.Map<String, Object> kept = new java.util.HashMap<>();
         for (GameSettings.Setting setting : GameSettings.ALL) if (LIVE.contains(setting.key)) kept.put(setting.key, s.values.put(setting.key, setting.initial));
+        java.util.Map<String, String> bound = new java.util.LinkedHashMap<>(s.controllerBindings);
+        s.controllerBindings.clear();
         String out = s.json() + "|" + s.textures + "|" + s.driver;
+        s.controllerBindings.putAll(bound);
         for (java.util.Map.Entry<String, Object> e : kept.entrySet()) if (e.getValue() == null) s.values.remove(e.getKey()); else s.values.put(e.getKey(), e.getValue());
         return out;
     }
 
-    static final String NAGA_NOTICE = "You'll receive Naga's Tear the next time you enter the world map: Robin and Chrom "
-            + "find it, and Recall Fate appears in the map menu during battles.\n\n"
-            + "Naga's Tear is experimental. It needs a restart: choose Apply and restart.";
+    static final String NAGA_NOTICE = "Robin and Chrom find Naga's Tear the next time you enter the world map, and Recall Fate "
+            + "appears in the map menu during battles.\n\nNaga's Tear is experimental.";
 
     private void notice(String title, String message) {
         AlertDialog d = new AlertDialog.Builder(ui(), game.palette().dialogTheme()).setTitle(title).setMessage(message)
@@ -120,6 +121,7 @@ final class Sidebar {
         if (open || game.isFinishing() || game.isDestroyed()) return;
         open = true; handedOff = false;
         s = GameSettings.load(game, id);
+        game.useLiveSettings(s); // what the picker changed since the game started
         game.command(Game.PAUSE);
         root = null;
         showDialog();
@@ -290,7 +292,8 @@ final class Sidebar {
         if (e.getAction() != KeyEvent.ACTION_DOWN) return true;
         View next = focused == null ? null : focused.focusSearch(direction);
         if (next != null) next.requestFocusFromTouch();
-        else if (focused == null) tree.requestFocus(View.FOCUS_DOWN);
+        // out of touch mode, where this window stays as it gets no keys itself, and where buttons take no focus
+        else if (focused == null) tree.requestFocusFromTouch();
         return true;
     }
 
@@ -338,6 +341,11 @@ final class Sidebar {
             if (dialog != null && press.released(dialog, e)) dialog.getCurrentFocus().performClick();
             return true;
         }
+        // X does what a hold does: it takes away the pointed-at action's own buttons
+        if (code == KeyEvent.KEYCODE_BUTTON_X && bindings.getVisibility() == View.VISIBLE) {
+            if (up && dialog != null && dialog.getCurrentFocus() != null) dialog.getCurrentFocus().performLongClick();
+            return true;
+        }
         if (code == KeyEvent.KEYCODE_BUTTON_L1 || code == KeyEvent.KEYCODE_BUTTON_R1) {
             if (up) scroll.pageScroll(code == KeyEvent.KEYCODE_BUTTON_L1 ? View.FOCUS_UP : View.FOCUS_DOWN);
             return true;
@@ -352,8 +360,9 @@ final class Sidebar {
         if (page != main) finishRows();
         // back on the main page: rebuild it, so rows that depend on an import (feet, HD textures) are current
         if (page == main && main.getVisibility() != View.VISIBLE) { main.removeAllViews(); buildMain(); refreshApply(); }
-        for (LinearLayout p : new LinearLayout[]{main, mods, drivers, cheats}) p.setVisibility(p == page ? View.VISIBLE : View.GONE);
+        for (LinearLayout p : new LinearLayout[]{main, mods, drivers, cheats, bindings}) p.setVisibility(p == page ? View.VISIBLE : View.GONE);
         if (page == mods) refreshMods();
+        if (page == bindings) fillBindings();
         if (page == cheats) refreshCheats();
         if (page == drivers) refreshDrivers();
         scroll.scrollTo(0, 0);
@@ -455,9 +464,10 @@ final class Sidebar {
         alp.setMargins(px(20), px(2), 0, px(8));
         panel.addView(accent, alp);
 
-        main = column(); mods = column(); drivers = column(); cheats = column();
+        main = column(); mods = column(); drivers = column(); cheats = column(); bindings = column();
+        bindings.setVisibility(View.GONE);
         LinearLayout pages = column();
-        pages.addView(main); pages.addView(mods); pages.addView(drivers); pages.addView(cheats);
+        pages.addView(main); pages.addView(mods); pages.addView(drivers); pages.addView(cheats); pages.addView(bindings);
         scroll = new ScrollView(ui());
         Glass.fadeEdges(scroll);
         scroll.setVerticalScrollBarEnabled(false);
@@ -483,16 +493,16 @@ final class Sidebar {
 
         // performance monitor: live
         main.addView(label("Overlays"));
-        TextView perfLabel = label("Performance monitor: " + PERF[Exalt.perfLevel(game)]);
+        TextView perfLabel = label("Performance monitor: " + Exalt.PERF_LEVELS[Exalt.perfLevel(game)]);
         main.addView(perfLabel);
-        SeekBar perf = seek(3, Exalt.perfLevel(game));
+        SeekBar perf = seek(Exalt.PERF_LEVELS.length - 1, Exalt.perfLevel(game));
         perf.setContentDescription("Performance monitor");
-        perf.setStateDescription(PERF[perf.getProgress()]);
+        perf.setStateDescription(Exalt.PERF_LEVELS[perf.getProgress()]);
         perf.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar b, int p, boolean user) {
-                perfLabel.setText("Performance monitor: " + PERF[p]);
-                b.setStateDescription(PERF[p]);
-                Exalt.prefs(game).edit().putInt("perf_level", p).apply();
+                perfLabel.setText("Performance monitor: " + Exalt.PERF_LEVELS[p]);
+                b.setStateDescription(Exalt.PERF_LEVELS[p]);
+                Exalt.setPerfLevel(game, p);
                 game.setPerfLevel(p);
             }
             @Override public void onStartTrackingTouch(SeekBar b) { }
@@ -500,12 +510,21 @@ final class Sidebar {
         });
         main.addView(perf, new LinearLayout.LayoutParams(-1, px(40)));
         // the device HUD (time, battery, network) on the bottom screen: live; the picture moves down for it at the next start
+        CheckBox clock = check("Clock", s.flag("show_clock"), on -> live("show_clock", on));
+        CheckBox battery = check("Battery level", s.flag("show_battery"), on -> live("show_battery", on));
         main.addView(check("Device HUD", s.flag("device_hud"), on -> {
             s.values.put("device_hud", on);
             try { s.save(game); } catch (Exception e) { toast("Could not save: " + e.getMessage()); }
             game.setDeviceHud(on);
             refreshApply();
+            coveredByHud(clock, "Clock", on);
+            coveredByHud(battery, "Battery level", on);
         }));
+        coveredByHud(clock, "Clock", s.flag("device_hud"));
+        coveredByHud(battery, "Battery level", s.flag("device_hud"));
+        main.addView(clock);
+        main.addView(battery);
+        main.addView(check("Detailed FPS and frame times", s.flag("show_fps"), on -> live("show_fps", on)));
         main.addView(divider());
 
         // the screens' layout and the on-screen controls: live, and kept by Game for the next start
@@ -515,14 +534,27 @@ final class Sidebar {
         if (GameSettings.hasSecondDisplay(game))
             main.addView(check("Bottom screen on the second display" + AFTER_RESTART, s.flag("dual_display"), on -> { s.values.put("dual_display", on); save(); }));
         main.addView(divider());
-        main.addView(label("Controls"));
+        main.addView(label("Touch controls"));
         main.addView(check("On-screen controls", s.flag("touch_controls"), on -> touchSwitch("touch_controls", on)));
         main.addView(check("Hide them while a controller is connected", s.flag("touch_auto_hide"), on -> touchSwitch("touch_auto_hide", on)));
         main.addView(check("Touch screen button (One screen)", s.flag("touch_screen_button"), on -> touchSwitch("touch_screen_button", on)));
         editTouch = row("Edit touch controls", v -> { close(true); game.editTouchControls(); });
         editTouch.setVisibility(game.hasTouchControls() ? View.VISIBLE : View.GONE);
         main.addView(editTouch);
+        main.addView(row("Reset touch control layout (all games)", v -> confirm("Reset touch controls?",
+                "Resets the position, size and opacity for every game.", "Reset",
+                () -> { game.resetTouchLayout(); toast("Touch controls reset."); })));
+        main.addView(check("Show pause button", s.flag("show_pause_button"), on -> { game.usePauseButton(on); mirror("show_pause_button"); }));
+        main.addView(check("Never miss a quick tap" + AFTER_RESTART, s.flag("latch_short_presses"), on -> { s.values.put("latch_short_presses", on); save(); }));
+        main.addView(divider());
+
+        main.addView(label("Controller"));
+        main.addView(row("Button mapping", v -> show(bindings)));
         main.addView(check("Swap A/B and X/Y on a controller", s.swapsFaceButtons(), on -> { s.swapFaceButtons(on); controlsChanged(); }));
+        main.addView(choiceRow("Left stick", "left_stick"));
+        main.addView(choiceRow("Right stick", "right_stick"));
+        main.addView(numberRow("Stick dead zone", "deadzone", GameSettings.DEADZONES, GameSettings.DEADZONE_NAMES));
+        main.addView(numberRow("Touch cursor speed", "cursor_speed", GameSettings.CURSOR_SPEEDS, GameSettings.CURSOR_SPEED_NAMES));
         // Gen 7 Pokemon: Start jumps a cutscene to its end (oras-mods' overrides-gen7-skip)
         if (EmblemGames.isGen7(id)) main.addView(check("Skip cutscenes with Start", s.flag("skip_cutscenes"), on -> { s.values.put("skip_cutscenes", on); controlsChanged(); }));
         main.addView(divider());
@@ -543,6 +575,13 @@ final class Sidebar {
             s.values.put("fast_forward_mode", i == 1 ? "hold" : "toggle"); fastForwardChanged(); mode.setText("Trigger: " + modes[i] + "  ▾");
         }));
         main.addView(mode);
+        main.addView(divider());
+
+        main.addView(label("Audio"));
+        main.addView(check("Mute game audio", s.flag("mute"), on -> live("mute", on)));
+        main.addView(numberRow("Game volume", "volume", GameSettings.VOLUMES, GameSettings.VOLUME_NAMES));
+        main.addView(check("Keep sound in step with the picture" + AFTER_RESTART, s.flag("audio_queue_managed"), on -> { s.values.put("audio_queue_managed", on); save(); }));
+        main.addView(check("Low-latency sound output" + AFTER_RESTART, s.flag("low_latency_audio"), on -> { s.values.put("low_latency_audio", on); save(); }));
         main.addView(divider());
 
         // what EmblemDS adds to the game, as the picker's Options window groups it
@@ -636,7 +675,7 @@ final class Sidebar {
         // restarted from here, not by Game.confirmRestart: switched mods have to be staged first
         main.addView(row("Restart game", Glyph.Kind.RESTART, v -> show(game.restartQuestion(ui())
                 .setPositiveButton("Restart", (d, w) -> restart(false, false)).setNegativeButton("Cancel", null).create(), true)));
-        main.addView(row("Switch or add game", Glyph.Kind.SWITCH, v -> { close(true); game.confirmPicker(); }));
+        main.addView(row("Return to game picker", Glyph.Kind.SWITCH, v -> { close(true); game.confirmPicker(); }));
         main.addView(row("Set up the game again", Glyph.Kind.SETUP, v -> { close(true); game.confirmHome(); }));
         Button quit = row("Quit 3comp", Glyph.Kind.QUIT, v -> { close(true); game.confirmQuit(); });
         quit.setTextColor(look.danger());
@@ -665,10 +704,84 @@ final class Sidebar {
         Button b = row("", null);
         b.setText(title + ": " + LosslessImport.name(choices, names, s.number(key)) + "  ▾");
         b.setOnClickListener(v -> choose(title, names, LosslessImport.choice(choices, s.number(key)), i -> {
-            s.values.put(key, choices[i]); save();
+            if (LIVE.contains(key)) live(key, choices[i]);
+            else { s.values.put(key, choices[i]); save(); }
             b.setText(title + ": " + names[i] + "  ▾");
         }));
         return b;
+    }
+
+    /** A row that chooses one of a live setting's own choices. */
+    private Button choiceRow(String title, String key) {
+        String[] choices = GameSettings.setting(key).choices, names = names(choices);
+        Button b = row("", null);
+        b.setText(title + ": " + SettingsDialog.label((String) s.values.get(key)) + "  ▾");
+        b.setOnClickListener(v -> choose(title, names, java.util.Arrays.asList(choices).indexOf(s.values.get(key)), i -> {
+            live(key, choices[i]);
+            b.setText(title + ": " + names[i] + "  ▾");
+        }));
+        return b;
+    }
+
+    /** A setting the running game takes at once (Game.useLiveSettings), saved for the next start too. */
+    private void live(String key, Object value) {
+        s.values.put(key, value);
+        save();
+        game.useLiveSettings(s);
+    }
+
+    /** The device HUD shows the time and the battery itself: their own switches are greyed while it is on. */
+    private void coveredByHud(CheckBox box, String name, boolean hud) {
+        box.setText(hud ? name + " (in the Device HUD)" : name);
+        box.setEnabled(!hud);
+        box.setAlpha(hud ? 0.45f : 1f);
+    }
+
+    // ---- controller bindings ----
+
+    /** The page's rows, built again each time it opens; a row's tag is its action. */
+    private void fillBindings() {
+        bindings.removeAllViews();
+        bindings.addView(backRow("Button mapping"));
+        TextView note = text("Hold a row, or press X on it, to clear its buttons.", 12, look.muted);
+        note.setPadding(px(20), px(4), px(20), px(8));
+        bindings.addView(note);
+        for (String target : ControllerBindings.targets(s)) {
+            Button b = row("", v -> bind(target));
+            b.setTag(target);
+            b.setOnLongClickListener(v -> { changeBindings(ControllerBindings.clear(target)); return true; });
+            bindings.addView(b);
+        }
+        bindings.addView(row("Reset controller bindings", v -> confirm("Reset controller bindings?",
+                "Clears all button bindings for this game.", "Reset", () -> changeBindings(java.util.Map::clear))));
+        labelBindings();
+    }
+
+    private void labelBindings() {
+        for (int i = 0; i < bindings.getChildCount(); i++) {
+            View row = bindings.getChildAt(i);
+            if (row.getTag() instanceof String) {
+                String target = (String) row.getTag();
+                ((Button) row).setText(SettingsDialog.label(target) + " · " + ControllerBindings.keys(s.controllerBindings, target));
+            }
+        }
+    }
+
+    /** On the activity's window, as rename(): the menu on a second display takes no input focus, so hears no buttons. */
+    private void bind(String target) {
+        if (game.isFinishing() || game.isDestroyed()) return;
+        ControllerBindings.capture(game, game.palette().dialogTheme(), target, this::changeBindings, d -> {
+            d.show();
+            child = d; // goes with the menu
+            game.palette().dialog(d, false);
+        });
+    }
+
+    private void changeBindings(ControllerBindings.Change change) {
+        change.to(s.controllerBindings);
+        save();
+        game.useLiveSettings(s);
+        labelBindings();
     }
 
     /** The layout and, for one that puts the bottom screen over the top one, its size and place. */
@@ -676,7 +789,7 @@ final class Sidebar {
         screens.removeAllViews();
         screens.addView(label("Screens"));
         if (game.bottomOnSecondDisplay()) {
-            TextView note = text("The bottom screen is on the second display. Turn that off below to lay out both screens here.", 12, look.muted);
+            TextView note = text("Layouts need both screens on one display.", 12, look.muted);
             note.setPadding(px(20), px(4), px(20), px(4)); // in line with the section's title
             screens.addView(note);
             return;
@@ -801,7 +914,7 @@ final class Sidebar {
         mods.addView(row("Import from ZIP", v -> pick(PICK_ZIP)));
         mods.addView(row("Import from folder", v -> pick(PICK_MOD)));
         rebuildRow = row("Rebuild for these mods (5-15 minutes)", v -> { close(true); game.confirmHome("Rebuild for these mods?",
-                "Mods that patch the game's code already work, but the patched parts run in a slower mode. Rebuilding builds them into the game's library. The game closes and the start screen opens: press Rebuild for these mods there. It takes 5 to 15 minutes; keep 3comp open and the device charging. Unsaved progress is lost; saves, save states, mods and textures are kept."); });
+                "Code patches already work, but run slower until rebuilt. The game closes: press Rebuild for these mods on the start screen. It takes 5 to 15 minutes; keep 3comp open and the device charging. Unsaved progress is lost; saves, save states, mods and textures are kept."); });
         mods.addView(rebuildRow);
         mods.addView(row("Remove a mod", v -> removeMod()));
         mods.addView(row("Remove texture pack", v -> removePack()));
@@ -815,7 +928,7 @@ final class Sidebar {
             stopMoviesRow.setVisibility(movieImport ? View.VISIBLE : View.GONE);
             mods.addView(stopMoviesRow);
         }
-        TextView note = text("Choose ZIPs or 7z archives as downloaded (several at once is fine) or an extracted folder. A mod holds a romfs folder" + (EmblemGames.isPokemon(id) ? "" : " (like the feet mod)") + ", code patches (ips) or modpacks; a texture pack holds PNG pictures and is added to the installed pack." + (movies ? " HD movies: choose your own video of the game's anime movies (a disc rip or a recording); 3comp finds each movie in it and plays it in place of the game's. That takes a while." : "") + " Mod changes take effect when the game next starts.", 12, look.muted);
+        TextView note = text("Mods: ZIP or 7z as downloaded (several at once is fine) or an extracted folder, holding a romfs folder, code patches (ips) or modpacks. Texture packs (PNGs) add to the installed pack." + (movies ? " HD movies: use your own video of the game's anime movies (disc rip or recording); 3comp finds each one in it, which takes a while." : "") + " Mod changes apply at the next start.", 12, look.muted);
         note.setPadding(px(20), px(8), px(20), px(12));
         mods.addView(note);
     }
@@ -829,7 +942,7 @@ final class Sidebar {
         boolean rebuild = Exalt.codePending(game, id);
         rebuildRow.setVisibility(rebuild ? View.VISIBLE : View.GONE);
         modsStatus.setText((layers.isEmpty() ? "No mods imported." : layers.size() + (layers.size() == 1 ? " mod." : " mods."))
-                + (rebuild ? "\nCode patches are active. Rebuilding for these mods (below) is optional." : "")
+                + (rebuild ? "\nCode patches are active. Rebuilding for them is optional." : "")
                 + "\nHD texture pack: " + (hasPack() ? (s.textures ? "installed, on" : "installed, off") : "none")
                 + (hasMovies() ? "\nHD movies: " + (ExaltMovies.installed(game, id) ? "installed" : "none") : ""));
     }
@@ -840,7 +953,7 @@ final class Sidebar {
     private void recallFate() {
         if (!Exalt.is(game)) return;
         int[] turns = game.recallTurns();
-        if (turns.length == 0) { toast("Nothing to recall yet: the start of each player phase of this battle is kept from the next one on."); return; }
+        if (turns.length == 0) { toast("Nothing to recall yet. Turns are kept from the next player phase on."); return; }
         String[] names = new String[turns.length];
         for (int i = 0; i < names.length; i++) names[i] = "Turn " + turns[i] + " · Player Phase";
         AlertDialog d = new AlertDialog.Builder(ui(), game.palette().dialogTheme()).setTitle("Recall Fate")
@@ -920,7 +1033,7 @@ final class Sidebar {
     }
 
     private String cheatsSummary() {
-        return cheatsCount == 0 ? "No cheats for this game yet. Add one, or import a cheat file."
+        return cheatsCount == 0 ? "No cheats for this game yet."
                 : cheatsCount + (cheatsCount == 1 ? " cheat, " : " cheats, ") + cheatsOn + " on.";
     }
 
@@ -951,7 +1064,7 @@ final class Sidebar {
             catch (Exception e) { game.runOnUiThread(() -> toast("Could not read the cheats: " + e.getMessage())); return; }
             game.runOnUiThread(() -> {
                 if (!open) return;
-                if (names.isEmpty()) { toast("Only cheats you added or imported can be removed; turn the list's others off instead."); return; }
+                if (names.isEmpty()) { toast("Only cheats you added or imported can be removed."); return; }
                 String[] items = names.toArray(new String[0]);
                 AlertDialog d = new AlertDialog.Builder(ui(), game.palette().dialogTheme()).setTitle("Remove a cheat")
                         .setItems(items, (x, i) -> {
@@ -992,7 +1105,7 @@ final class Sidebar {
         driverRow = row("", v -> chooseDriver());
         drivers.addView(driverRow);
         drivers.addView(row("Import driver ZIP", v -> pick(PICK_DRIVER)));
-        driverStatus = text("A driver ZIP holds meta.json and the driver's .so (Turnip, for example). Only import drivers you trust: they run inside the app. The change applies after Apply and restart.", 12, look.muted);
+        driverStatus = text("A driver ZIP holds meta.json and the driver's .so. Import only drivers you trust: they run inside the app. Applies after Apply and restart.", 12, look.muted);
         driverStatus.setPadding(px(20), px(8), px(20), px(12));
         drivers.addView(driverStatus);
         drivers.addView(row("Clear shader cache", v -> clearShaders()));
@@ -1001,8 +1114,7 @@ final class Sidebar {
     /** The game writes its shader cache as it closes, so it is cleared as the game starts again (Game.relaunch). */
     private void clearShaders() {
         show(new AlertDialog.Builder(ui(), game.palette().dialogTheme()).setTitle("Clear the shader cache?")
-                .setMessage("The game restarts without its compiled shaders, so scenes can stutter the first time they appear until "
-                        + "they are compiled again. Changes waiting for a restart apply too. Unsaved progress is lost.")
+                .setMessage("The game restarts, and scenes can stutter until its shaders are compiled again. Pending changes apply too. Unsaved progress is lost.")
                 .setPositiveButton("Clear and restart", (d, w) -> restart(false, true)).setNegativeButton("Cancel", null).create(), true);
     }
 
@@ -1183,7 +1295,7 @@ final class Sidebar {
         if (busy) { toast("An import is running."); return; }
         if (!ExaltMovies.installed(game, id)) { toast("No HD movies are installed."); return; }
         AlertDialog d = new AlertDialog.Builder(ui(), game.palette().dialogTheme()).setTitle("Remove HD movies")
-                .setMessage("Remove the HD movies? The game plays its own movies again. Import them from your video to get them back.")
+                .setMessage("Remove the HD movies?")
                 .setPositiveButton("Remove", (x, w) -> {
                     try {
                         if (ExaltMovies.remove(game, id)) { modsChanged = true; toast("HD movies removed."); }
@@ -1305,7 +1417,7 @@ final class Sidebar {
     private void removePack() {
         if (!hasPack()) { toast("No texture pack is installed."); return; }
         AlertDialog d = new AlertDialog.Builder(ui(), game.palette().dialogTheme()).setTitle("Remove texture pack")
-                .setMessage("Remove every imported HD picture? Import the pack again to get them back.")
+                .setMessage("Remove every imported HD picture?")
                 .setPositiveButton("Remove", (x, w) -> {
                     if (busy) { toast("An import is running."); return; }
                     busy = true;
@@ -1332,6 +1444,16 @@ final class Sidebar {
 
     private interface Toggle { void on(boolean v); }
     private interface Choice { void pick(int i); }
+
+    /** A question before something that can't be taken back, as a dialog of the menu. */
+    private void confirm(String title, String message, String yes, Runnable then) {
+        AlertDialog ask = new AlertDialog.Builder(ui(), game.palette().dialogTheme()).setTitle(title).setMessage(message)
+                .setPositiveButton(yes, (d, w) -> then.run()).setNegativeButton("Cancel", null).create();
+        if (!show(ask, true)) return;
+        // on the second display nothing else brings the d-pad to a dialog's buttons; Cancel starts, so a stray A is safe
+        ask.getButton(AlertDialog.BUTTON_POSITIVE).setFocusableInTouchMode(true);
+        Palette.focusCancel(ask);
+    }
 
     /** A list to choose from, as a dialog of the menu (a popup's window would take input focus on the bottom screen). */
     private void choose(String title, String[] names, int selected, Choice c) {

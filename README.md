@@ -18,7 +18,7 @@ Built first for two dual-screen handhelds, the **AYN Thor** and the **Retroid Po
 
 ![The game picker on two screens: Fire Emblem Fates with its details and options on the top screen, and the library of cartridges on the touch screen](docs/screenshots/3comp-picker.jpg "The game picker on the AYN Thor: the chosen game on the top screen, your library on the touch screen")
 
-The game picker shows every game you've set up, with its cartridge and art taken from your own copy: the chosen game and its options on the top screen, your library on the touch screen, and both together on a single screen. Choose one and press A to play. L and R turn the pages, X opens the game's options and Y its mods and textures. Hold a cartridge to move it, or drop it on another to put both in a folder you can name. The gear holds 3comp's own settings, such as the light or dark look, the moving background, the grid's size and the menu music. In game, **Switch or add game** in the sidebar goes back to the picker (save first: unsaved progress is lost).
+The game picker shows every game you've set up, with its cartridge and art taken from your own copy: the chosen game and its options on the top screen, your library on the touch screen, and both together on a single screen. Choose one and press A to play. L and R turn the pages, X opens the game's options and Y its mods and textures. Hold a cartridge to move it, or drop it on another to put both in a folder you can name. The gear holds 3comp's own settings, such as the light or dark look, the moving background, the grid's size and the menu music. In game, **Return to game picker** in the sidebar goes back to the picker (save first: unsaved progress is lost).
 
 **Every game:** up to 4× resolution, 16:9 where the game supports it, HD texture packs made for Citra or Azahar, mods, save states, fast forward, and setup on the microSD card. A game's update is installed from your own `.cia` file, encrypted or decrypted (3comp decrypts it on the device), and DLC from your own decrypted `.cia`.
 
@@ -47,6 +47,9 @@ The Fire Emblem games and Pokémon X, Y, Omega Ruby and Alpha Sapphire have had 
 | Kirby: Triple Deluxe | US | ✅ | – | – |
 | Kirby: Planet Robobot | US | ✅ | – | – |
 | Paper Mario: Sticker Star | US | ✅ | – | – |
+| Luigi's Mansion | US | ✅ | – | – |
+| The Legend of Zelda: Ocarina of Time 3D | US | ✅ | – | – |
+| The Legend of Zelda: Majora's Mask 3D | US, with its 1.1 update | ✅ | – | – |
 
 - **16:9** draws a wider view of the top screen's 3D, instead of stretching the picture.
 - **60 fps** is for games that draw at 30 on a 3DS. *Combat* means the battles. A dash means the game keeps its own frame rate, which is already 60 in some games.
@@ -57,7 +60,7 @@ The Fire Emblem games and Pokémon X, Y, Omega Ruby and Alpha Sapphire have had 
 - ⁴ Add your Fates: Special Edition file, choose the ROM hack on setup's first page, and add the hack's own archive in the Extras step. It gets its own cart and saves beside Fates. Leave New 3DS Mode off for it.
 - ⁵ Add your Ultra Sun or Ultra Moon file, choose the ROM hack on setup's first page, add the game's 1.2 update (the hack needs it), and add the hack's own archive in the Extras step (for Photonic Sun, the Standard or Rebalanced ZIP inside its download). It gets its own cart and saves beside the original game.
 
-These were also set up and started on a handheld, without enhancements of their own: New Super Mario Bros. 2, Mario Kart 7, Mario Tennis Open, Mario Golf: World Tour, Persona Q, Dragon Quest VII: Fragments of the Forgotten Past, Animal Crossing: New Leaf, Luigi's Mansion, and The Legend of Zelda: Ocarina of Time 3D and A Link Between Worlds.
+These were also set up and started on a handheld, without enhancements of their own: New Super Mario Bros. 2, Mario Kart 7, Mario Tennis Open, Mario Golf: World Tour, Persona Q, Dragon Quest VII: Fragments of the Forgotten Past, Animal Crossing: New Leaf, and The Legend of Zelda: A Link Between Worlds.
 
 The app also offers **60 FPS** codes from the community for Super Mario 3D Land, Majora's Mask 3D, Tomodachi Life and Shin Megami Tensei IV (US), and for Yo-kai Watch, Yo-kai Watch 2: Psychic Specters, Final Fantasy Explorers and Inazuma Eleven GO: Chrono Stones Thunderflash (European). They haven't been tested in 3comp and make the game, or parts of it, run too fast, so they are off until you turn them on.
 

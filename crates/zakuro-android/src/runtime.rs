@@ -32,6 +32,8 @@ struct Window(NativeWindow);
 /// A fixed 60 Hz source lets a 120 Hz panel hold an even 2-vsync cadence.
 /// How many times one second-display window's surface is rebuilt after present errors.
 const SECOND_REBUILDS: u32 = 3;
+/// The widescreen enhancement's name in enhancements.txt.
+const WIDE: &str = "16:9";
 
 /// "Unlock bonus box content" (ExaltDS, Fire Emblem Awakening), from the game's settings at launch.
 static BONUS_BOX: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
@@ -833,6 +835,9 @@ pub fn run(app: &AndroidApp) -> Result<Ended, String> {
             );
             logged_run_state = Some(run_state);
         }
+        if let Some(menu) = bridge::live_settings() {
+            settings.take_live(*menu);
+        }
         for command in bridge::pending() {
             match command {
                 Command::Pause => {
@@ -1159,6 +1164,7 @@ pub fn run(app: &AndroidApp) -> Result<Ended, String> {
                 username: settings.console.username.clone(),
                 miis: zakuro_core::services::mii_selector::ImportedMiis::load(&settings.console.miis, &settings.console.mii),
                 mii_resource: Some(settings.console.miis.join(MII_RESOURCE)),
+                shared_font: Some(settings.console.miis.join(SHARED_FONT)),
                 birthday: (settings.console.birth_month, settings.console.birth_day),
                 country: Some(settings.console.country).filter(|&id| id != 0),
                 sound_output: settings.console.sound_output,
@@ -1248,6 +1254,14 @@ pub fn run(app: &AndroidApp) -> Result<Ended, String> {
             // OpenGL ES's pictures are always read back
             if !settings.gles_renderer && !loaded.gpu.shows_directly() {
                 log::warn!("Vulkan renderer is not sharing the presentation device");
+            }
+            // a 16:9 chosen for a build that has no code for it would only stretch its 5:3 picture
+            if settings.enhancements.iter().any(|name| name == WIDE) && !loaded.cheats.iter().any(|cheat| cheat.builtin && cheat.name == WIDE) {
+                settings.top_width = crate::settings::CONSOLE_TOP_WIDTH;
+                s.configure(&geometry::display(&settings, false, second.is_some()));
+                if let Some(external) = &mut second {
+                    external.configure(&geometry::display(&settings, true, true));
+                }
             }
             pokemon = loaded
                 .title
@@ -1682,6 +1696,8 @@ pub fn run(app: &AndroidApp) -> Result<Ended, String> {
 
 /// The Mii models and textures of the player's 3DS, beside the imported Miis (MiiAssets.FILE).
 const MII_RESOURCE: &str = "CFL_Res.dat";
+/// The shared font block of the player's 3DS, beside it (MiiAssets.FONT).
+const SHARED_FONT: &str = "shared_font.bin";
 /// the .cia files in a folder, sorted (none when there is no such folder)
 /// Where ExaltSetup puts a game's decrypted update, in the game's data folder (ExaltSetup.INSTALLED_UPDATE).
 const INSTALLED_UPDATE: &str = "update/update.cia";

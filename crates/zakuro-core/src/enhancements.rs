@@ -361,6 +361,16 @@ mod tests {
     }
 
     #[test]
+    fn oras_offers_no_60_fps_code_since_native_60_is_built_in() {
+        // the community code doubles the game's speed (teton-dev/3comp#10); oras-mods' native 60 keeps it
+        for id in [0x0004_0000_0011_C400, 0x0004_0000_0011_C500] {
+            for build in ["rev3", "update 7"] {
+                assert!(for_title(id, build).iter().all(|code| code.name != "60 FPS"), "{id:016X} {build}");
+            }
+        }
+    }
+
+    #[test]
     fn oras_outlines_patches_are_limited_to_the_builds_they_were_checked_on() {
         // the update's constants sit 0x28C past the cartridge's; both games share the addresses. Each build also NOPs
         // the main render path's call of the edge pass, so No Outlines does not draw the (then invisible) effect at all
@@ -680,6 +690,30 @@ mod tests {
         }
         assert_eq!(caves[0], caves[1], "the cave does not depend on where it is");
         assert!(for_title(SMASH, "update 33").is_empty());
+    }
+
+    /// Each is a cave of the same shape in the zeros after the text, called by a bl where the game divides its aspect.
+    #[test]
+    fn ocarina_majora_and_luigi_widescreen_hook_their_aspect_divides() {
+        let games: [(u64, &str, u32, &[u32]); 3] = [
+            (0x0004_0000_0003_3500, "rev0", 0x004C_99B0, &[0x0047_8E90]),
+            (0x0004_0000_0012_5500, "update 1", 0x0061_D1B0, &[0x0018_D534]),
+            (0x0004_0000_001D_1900, "rev0", 0x0042_65C0, &[0x0030_3C28, 0x0028_0CF0]),
+        ];
+        for (title, build, cave_start, sites) in games {
+            let wide = for_title(title, build).into_iter().find(|code| code.name == "16:9").unwrap();
+            let words: Vec<(u32, u32)> = wide.lines.iter()
+                .map(|line| (u32::from_str_radix(&line[..8], 16).unwrap(), u32::from_str_radix(&line[9..], 16).unwrap()))
+                .collect();
+            let (cave, calls) = words.split_at(words.len() - sites.len());
+            assert!(cave.iter().enumerate().all(|(i, &(address, _))| address == cave_start + 4 * i as u32), "{title:016X}: one run");
+            assert!(cave.last().unwrap().0 < (cave_start | 0xFFF), "{title:016X}: inside the text's last page");
+            for (&(site, word), &expected) in calls.iter().zip(sites) {
+                assert_eq!((site, word >> 24), (expected, 0xEB), "{title:016X}: a bl at the divide");
+                assert_eq!(site.wrapping_add(8).wrapping_add((((word << 8) as i32) >> 6) as u32), cave_start, "{title:016X}: to the cave");
+            }
+        }
+        assert!(!for_title(0x0004_0000_001D_1900, "rev0").iter().any(|code| code.name == "60 FPS"), "no 60 fps for Luigi's in 1.3");
     }
 
     #[test]

@@ -31,7 +31,7 @@ final class GameLaunch {
     /** The check also runs before switching away from another game. Unrecorded builds still run. */
     static void checkCode(Context context, String id) throws java.io.IOException {
         if (EmblemGames.entry(id) != null && ExaltSetup.codeOutdated(context, id))
-            throw new java.io.IOException(ExaltSetup.OUTDATED);
+            throw new ExaltSetup.CodeOutdated();
     }
 
     private static File prepareMods(Context context, String id, File version) throws Exception {

@@ -53,11 +53,11 @@ public final class SettingsBridgeCheck {
                 || !platform.contains("\"([IJ)V\"") || !platform.contains("JValue::Long(target_nanos)"))
             throw new AssertionError("Performance hint target signature mismatch");
         for(GameSettings.Setting setting:GameSettings.ALL) {
-            if(setting.key.equals("show_clock") || Arrays.asList("touch_controls","touch_auto_hide","show_battery","show_pause_button","orientation").contains(setting.key)) continue; // Java overlay settings.
+            if(setting.key.equals("show_clock") || Arrays.asList("touch_controls","touch_auto_hide","touch_screen_button","show_battery","show_pause_button","orientation").contains(setting.key)) continue; // Java overlay settings.
             if(!Pattern.compile("pub\\s+"+setting.key+"\\s*:").matcher(settings).find())
                 throw new AssertionError("No native advanced setting: "+setting.key);
         }
-        for(String method:new String[]{"nativeCommand","nativeTouch","nativeStick","nativeButton","nativeSecondSurface","nativeSecondTouch","nativeKeyboard"})
+        for(String method:new String[]{"nativeCommand","nativeTouch","nativeStick","nativeButton","nativeSecondSurface","nativeSecondTouch","nativeKeyboard","nativeLiveSettings"})
             if(!java.contains("void "+method+"(") || !rust.contains("Game_"+method+"("))
                 throw new AssertionError("Missing JNI export: "+method);
         System.out.println("Java/native contracts passed: eight command IDs, JNI exports, platform callbacks, advanced keys, eight shader consumer mappings.");

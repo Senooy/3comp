@@ -1,6 +1,7 @@
-//! The models and textures Mii faces are drawn from (CFL_Res.dat), for MiiAssets.java. They are part of the 3DS's own
-//! system, and some games carry a copy (Animal Crossing: New Leaf does): it is read from the player's own game file,
-//! or taken as the file itself. Nothing of it is shipped with the app.
+//! The models and textures Mii faces are drawn from (CFL_Res.dat) and the shared font, for MiiAssets.java. They are
+//! part of the 3DS's own system. Some games carry a copy of the Mii ones (Animal Crossing: New Leaf does): it is read
+//! from the player's own game file, or taken as the file itself, or from the system archive an emulator keeps it in.
+//! The font is taken from its system archive or its font file (shared_font.rs). Nothing of it is shipped with the app.
 
 const NAME: &str = "CFL_Res.dat";
 /// What the file starts with: how many sections it has, its version, then where each section starts.
@@ -19,6 +20,10 @@ fn is_resource(data: &[u8]) -> bool {
 /// The Mii resource file in image: the image itself, or the copy in the game it holds. None when the game has none.
 fn find(image: zakuro_fs::RomImage) -> Result<Option<Vec<u8>>, String> {
     if is_resource(image.data()) { return Ok(Some(image.data().to_vec())); }
+    if zakuro_fs::NcchHeader::detect(image.data()) {
+        let archived = zakuro_fs::data_archive::romfs_file(image.data(), NAME).map_err(|e| format!("The file can't be read: {e}."))?;
+        if let Some(data) = archived.filter(|data| is_resource(data)) { return Ok(Some(data)); }
+    }
     let title = zakuro_fs::Title::from_rom(image)
         .map_err(|e| format!("The file can't be read: {e}. It must be a decrypted .3ds, .cci or .cia, or {NAME} itself."))?;
     let Some(romfs) = &title.romfs else { return Ok(None) };
@@ -28,6 +33,11 @@ fn find(image: zakuro_fs::RomImage) -> Result<Option<Vec<u8>>, String> {
         .map(<[u8]>::to_vec))
 }
 
+/// The shared font block in image, in whatever form it is kept. None when the file holds none.
+fn find_font(image: zakuro_fs::RomImage) -> Result<Option<Vec<u8>>, String> {
+    zakuro_core::services::shared_font::block_from_file(image.data())
+}
+
 #[cfg(target_os = "android")]
 mod jni_bridge {
     use jni::objects::{JClass, JString};
@@ -35,24 +45,34 @@ mod jni_bridge {
     use jni::JNIEnv;
     use std::path::Path;
 
-    fn extract(file: jint, out: &Path) -> Result<bool, String> {
+    fn extract(file: jint, out: &Path, find: fn(zakuro_fs::RomImage) -> Result<Option<Vec<u8>>, String>) -> Result<bool, String> {
         let image = crate::setup::handed_over(file, "game").ok_or("The file can't be opened.")?
             .map_err(|e| format!("The file can't be opened: {e}."))?;
-        let Some(data) = super::find(image)? else { return Ok(false) };
+        let Some(data) = find(image)? else { return Ok(false) };
         std::fs::write(out, data).map_err(|e| format!("{}: {e}", out.display()))?;
         Ok(true)
+    }
+
+    fn answer<'a>(env: &mut JNIEnv<'a>, file: jint, out: &JString<'a>, find: fn(zakuro_fs::RomImage) -> Result<Option<Vec<u8>>, String>) -> jstring {
+        crate::platform::init_log();
+        let out = crate::setup::string(env, out);
+        let result = std::panic::catch_unwind(|| extract(file, Path::new(&out), find))
+            .unwrap_or_else(|_| Err("The file can't be read; the diagnostic log has the details.".to_owned()));
+        let said = match result { Ok(true) => None, Ok(false) => Some(String::new()), Err(problem) => Some(problem) };
+        crate::setup::answer(env, said)
     }
 
     /// Null when the Mii assets were written to out, empty when the game has none, else what went wrong. The file is
     /// an open descriptor, closed here.
     #[no_mangle]
     pub extern "system" fn Java_io_github_zakuro_android_MiiAssets_nativeExtract<'a>(mut env: JNIEnv<'a>, _: JClass<'a>, file: jint, out: JString<'a>) -> jstring {
-        crate::platform::init_log();
-        let out = crate::setup::string(&mut env, &out);
-        let result = std::panic::catch_unwind(|| extract(file, Path::new(&out)))
-            .unwrap_or_else(|_| Err("The file can't be read; the diagnostic log has the details.".to_owned()));
-        let said = match result { Ok(true) => None, Ok(false) => Some(String::new()), Err(problem) => Some(problem) };
-        crate::setup::answer(&mut env, said)
+        answer(&mut env, file, &out, super::find)
+    }
+
+    /// The same for the shared font block.
+    #[no_mangle]
+    pub extern "system" fn Java_io_github_zakuro_android_MiiAssets_nativeExtractFont<'a>(mut env: JNIEnv<'a>, _: JClass<'a>, file: jint, out: JString<'a>) -> jstring {
+        answer(&mut env, file, &out, super::find_font)
     }
 }
 
@@ -89,6 +109,15 @@ mod tests {
             let found = zakuro_fs::RomImage::open(game).map_err(|e| e.to_string()).and_then(find);
             println!("{game}: {:?} in {:?}", found.map(|data| data.map(|data| data.len())), start.elapsed());
         }
+    }
+
+    #[test]
+    fn an_emulators_mii_archive_is_read() {
+        let archive = zakuro_fs::testing::ncch(0x0004_009B_0001_0202, None, &[("CFL_Res.dat", &resource()[..]), ("AFL_Res.dat", &b"other"[..])]);
+        let path = std::env::temp_dir().join(format!("mii-archive-{}", std::process::id()));
+        std::fs::write(&path, archive).unwrap();
+        assert_eq!(find(zakuro_fs::RomImage::open(&path).unwrap()), Ok(Some(resource())));
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]

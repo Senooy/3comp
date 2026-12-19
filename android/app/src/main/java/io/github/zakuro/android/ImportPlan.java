@@ -313,6 +313,27 @@ final class ImportPlan {
         if (id == 0) throw new IOException("Game has no title ID");
         return String.format(Locale.ROOT, "%016X", id);
     }
+    /**
+     * The ID of the extra data (extdata) a game that passed title() keeps beside its save, as 16 hex digits, or null when
+     * it has none. It need not follow from the title ID: every version of Fire Emblem Fates uses 0x1794.
+     */
+    static String extdata(SeekableByteChannel file) throws IOException {
+        byte[] header = read(file, 0, 512);
+        long base = 0;
+        if (little(header, 0x100, 4) == 0x4453434eL) { base = little(header, 0x120, 4) * 512; header = read(file, base, 512); }
+        if (little(header, 0x100, 4) != 0x4843434eL) throw new IOException("Expected an original decrypted NCSD/NCCH game");
+        // the exheader's storage info: the extdata ID, then what else may be opened, then the attributes
+        byte[] storage = read(file, base + 0x200 + 0x230, 0x20);
+        long id = little(storage, 0, 8);
+        if ((storage[0x1f] & 2) != 0) {
+            // six 20-bit IDs instead, other games' among them: this game's own is its title's unique ID
+            long unique = little(header, 0x118, 8) >> 8 & 0xfffff;
+            id = 0;
+            for (int at : new int[]{0, 0x10}) for (int shift = 0; shift < 60; shift += 20)
+                if ((little(storage, at, 8) >> shift & 0xfffff) == unique) id = unique;
+        }
+        return id == 0 ? null : String.format(Locale.ROOT, "%016X", id);
+    }
     static boolean arm64(SeekableByteChannel file) throws IOException {
         if (file.size() < 64) return false;
         byte[] h = read(file, 0, 64);

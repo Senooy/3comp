@@ -36,8 +36,10 @@ final class Exalt {
         @SuppressWarnings("deprecation") SharedPreferences p = c.getSharedPreferences("exalt", Context.MODE_MULTI_PROCESS);
         return p;
     }
-    /** 0 off, 1 FPS, 2 FPS and frame times with a graph, 3 adds the CPU and GPU temperatures. */
-    static int perfLevel(Context c) { return Math.max(0, Math.min(3, prefs(c).getInt("perf_level", 0))); }
+    /** The performance monitor's levels, for every game, by name (perfLevel is an index; 2 adds a graph). */
+    static final String[] PERF_LEVELS = {"Off", "FPS", "FPS + frame time", "FPS + frame time + temps"};
+    static int perfLevel(Context c) { return Math.max(0, Math.min(PERF_LEVELS.length - 1, prefs(c).getInt("perf_level", 0))); }
+    static void setPerfLevel(Context c, int level) { prefs(c).edit().putInt("perf_level", level).apply(); }
 
 
     // ---- mod layers ----

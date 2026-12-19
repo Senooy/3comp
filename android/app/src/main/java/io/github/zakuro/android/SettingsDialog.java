@@ -258,10 +258,7 @@ final class SettingsDialog {
         });
     }
     private String bindingLabel(GameSettings draft, String target) {
-        List<String> keys=new ArrayList<>();
-        for (Map.Entry<String,String> entry:draft.controllerBindings.entrySet())
-            if(entry.getValue().equals(target)) keys.add(KeyEvent.keyCodeToString(Integer.parseInt(entry.getKey())).replace("KEYCODE_", "").replaceFirst("^BUTTON_", "").replace('_', ' '));
-        return label(target) + " · " + (keys.isEmpty() ? "Default / unassigned" : String.join(", ",keys));
+        return label(target) + " · " + ControllerBindings.keys(draft.controllerBindings, target);
     }
     private void refreshBindings(LinearLayout content, GameSettings draft) {
         for(int i=0;i<content.getChildCount();i++) {
@@ -358,24 +355,9 @@ final class SettingsDialog {
             content.addView(text("Select an action, then press a physical controller button. Back cancels capture. Press X on an action here (or hold it) to clear its custom bindings; while capturing, choose Clear binding. Touch buttons keep their printed actions. Fast-forward restores normal speed when released. Quick save and Quick load have no button until you bind one; Quick load asks before it loads. Any key counts, including a handheld's extra buttons.", true));
             for (String target : GameSettings.BINDING_TARGETS) {
                 Button bind = button(bindingLabel(draft,target));
-                bind.setOnClickListener(v -> {
-                    AlertDialog capture = new AlertDialog.Builder(activity, p.dialogTheme()).setTitle("Bind " + label(target))
-                            .setMessage("Press a physical controller button. Back cancels.").setNegativeButton("Cancel", null)
-                            .setNeutralButton("Clear binding", (d, w) -> { draft.controllerBindings.values().removeIf(target::equals); refreshBindings(content,draft); }).create();
-                    show(capture);
-                    int[] pressed = {-1};
-                    capture.setOnKeyListener((d, code, event) -> {
-                        // any key: a handheld's extra buttons (back paddles, M-keys) often do not report as a gamepad
-                        if (code == KeyEvent.KEYCODE_BACK || code < 0 || code > 1024) return false;
-                        if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) pressed[0] = code;
-                        if (!event.isCanceled() && event.getAction() == KeyEvent.ACTION_UP && pressed[0] == code) {
-                            draft.controllerBindings.put(Integer.toString(code),target);
-                            refreshBindings(content,draft); d.dismiss();
-                        }
-                        return true;
-                    });
-                });
-                bind.setOnLongClickListener(v -> { draft.controllerBindings.values().removeIf(target::equals); refreshBindings(content,draft); return true; });
+                bind.setOnClickListener(v -> ControllerBindings.capture(activity, p.dialogTheme(), target,
+                        change -> { change.to(draft.controllerBindings); refreshBindings(content,draft); }, this::show));
+                bind.setOnLongClickListener(v -> { ControllerBindings.clear(target).to(draft.controllerBindings); refreshBindings(content,draft); return true; });
                 bind.setTag(target); addButton(content,bind);
             }
             Button reset = button("Reset controller bindings");
@@ -406,6 +388,11 @@ final class SettingsDialog {
             case "touch_screen": return "Touch screen (One screen) or swap screens";
             case "quick_save": return "Quick save";
             case "quick_load": return "Quick load";
+            case "zl": return "ZL";
+            case "zr": return "ZR";
+            case "none": return "Nothing (turns a button off)";
+            case "motion_gate": return "Stick-motion button";
+            case "dpad": return "D-pad";
             case "gpu": return "GPU";
             case "cpu": return "CPU";
             case "async": return "Asynchronous";

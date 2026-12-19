@@ -49,12 +49,16 @@ final class Showcase extends FrameLayout {
         void mods();
     }
 
-    /** A badge: what EmblemDS adds to a game, whether it is on, and its icon (assets/picker; null: text alone). */
+    /**
+     * A badge: what EmblemDS adds to a game, whether it is on, and its icon (assets/picker; null: text alone). Its
+     * value is what it reads after the label: On or Off unless it has words of its own.
+     */
     static final class Badge {
-        final String label, icon;
+        final String label, icon, value;
         final boolean on;
 
-        Badge(String label, String icon, boolean on) { this.label = label; this.icon = icon; this.on = on; }
+        Badge(String label, String icon, boolean on) { this(label, icon, on, on ? "On" : "Off"); }
+        Badge(String label, String icon, boolean on, String value) { this.label = label; this.icon = icon; this.on = on; this.value = value; }
     }
 
     /** What the showcase shows for a game. */
@@ -316,7 +320,7 @@ final class Showcase extends FrameLayout {
         if (next.place != null && !next.place.equals(INTERNAL)) facts.addView(chip(next.place, "picker/icon_storage.png", false));
 
         badges.removeAllViews();
-        for (Badge badge : next.badges) badges.addView(chip(badge.label + "  ·  " + (badge.on ? "On" : "Off"), badge.icon, badge.on));
+        for (Badge badge : next.badges) badges.addView(chip(badge.label + "  ·  " + badge.value, badge.icon, badge.on));
         badges.setVisibility(next.badges.isEmpty() ? GONE : VISIBLE);
 
         notes.setText(next.failed ? "It stopped last time: its page opens to check its files." : "");
@@ -446,7 +450,7 @@ final class Showcase extends FrameLayout {
 
     private static boolean sameBadges(List<Badge> a, List<Badge> b) {
         if (a.size() != b.size()) return false;
-        for (int i = 0; i < a.size(); i++) if (!a.get(i).label.equals(b.get(i).label) || !Objects.equals(a.get(i).icon, b.get(i).icon) || a.get(i).on != b.get(i).on) return false;
+        for (int i = 0; i < a.size(); i++) if (!a.get(i).label.equals(b.get(i).label) || !Objects.equals(a.get(i).icon, b.get(i).icon) || a.get(i).on != b.get(i).on || !a.get(i).value.equals(b.get(i).value)) return false;
         return true;
     }
 

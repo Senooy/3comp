@@ -137,21 +137,21 @@ public final class Game extends NativeActivity {
      * The restart clears the game's shader cache as it starts (CLEAR_SHADERS): not before, as this runtime writes the
      * cache once more while it closes.
      */
-    private static final String CLEAR_SHADERS = "clear_shaders";
+    static final String CLEAR_SHADERS = "clear_shaders";
     /** Starts the game again from its saved settings (the sidebar's Apply and restart); clearShaders: with no shader cache. */
     void relaunch(boolean clearShaders) {
         String id=getIntent().getStringExtra("game_id");
         android.content.Intent next=new android.content.Intent(getIntent()).putExtra(CLEAR_SHADERS, clearShaders);
-        try { GameSettings.load(this,id).apply(next,GameImport.active(this,id)); pendingRestart=next; finish(); }
+        try { GameSettings.load(this,id).apply(next,GameImport.active(this,id)); restartFrom(next); }
         catch(Exception e) { showNativeMessage(e.getMessage()); nativeCommand(RESUME); }
     }
     /**
      * EmblemDS: what opens once the game has closed: this game's page (ExaltHome: set it up again, saves) or the game
      * picker (GamePicker: switch or add a game). Null: nothing.
      */
-    private android.content.Intent pendingHome;
+    private boolean leaving;
     void confirmHome() {
-        confirmHome("Set up the game again?", "The game closes and the setup screen opens. Unsaved progress is lost; in-game saves, save states, mods and textures are kept.");
+        confirmHome("Set up the game again?", "Unsaved progress is lost; in-game saves, save states, mods and textures are kept.");
     }
     /** Closes the game for its start screen, after asking: title and message say why. */
     void confirmHome(String title, String message) {
@@ -161,13 +161,37 @@ public final class Game extends NativeActivity {
     }
     /** Closes the game for the game picker, after warning that unsaved progress is lost. */
     void confirmPicker() {
-        confirmLeave("Switch or add a game?", "The game closes and the game picker opens. Unsaved progress will be lost; in-game saves, save states, mods and textures are kept.",
+        confirmLeave("Return to the game picker?", "Unsaved progress is lost; in-game saves, save states, mods and textures are kept.",
                 new android.content.Intent(getApplicationContext(), GamePicker.class).putExtra(GamePicker.EXTRA_CHOOSE, true));
     }
     private void confirmLeave(String title, String message, android.content.Intent next) {
         confirm(new AlertDialog.Builder(this,palette.dialogTheme()).setTitle(title).setMessage(message)
-                .setPositiveButton("Continue",(d,w) -> { pendingHome=next; finish(); }).setNegativeButton("Cancel",null)
-                .setOnDismissListener(d -> { if (pendingHome == null) nativeCommand(RESUME); }));
+                .setPositiveButton("Continue",(d,w) -> leaveFor(next)).setNegativeButton("Cancel",null)
+                .setOnDismissListener(d -> { if (!leaving) nativeCommand(RESUME); }));
+    }
+    /**
+     * Opens the next screen from here, while this window is still visible, then ends the game. Started later from
+     * onDestroy, by a process that has no window left, the start counts as one from the background, which some systems
+     * (MIUI's pop-up permission) refuse: the app then just closes.
+     */
+    private void leaveFor(android.content.Intent next) {
+        leaving = true;
+        String id = getIntent().getStringExtra("game_id");
+        // before the next screen looks: it opens ahead of onDestroy, and would take an attempt still marked for a failed start
+        if (exalt && id != null) EmblemGames.setLaunchAttempt(this, id, false);
+        startActivity(next.putExtra(GamePicker.EXTRA_CLOSING, id).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
+        finish();
+    }
+    /**
+     * Starts the game again from its saved settings. In the app the picker does it (EXTRA_RESTART): it waits for this
+     * game to close, ends the process and starts the game anew. Without a picker (the plain flavor) the start is made
+     * once this activity is destroyed.
+     */
+    private void restartFrom(android.content.Intent next) {
+        if (!exalt) { pendingRestart = next; finish(); return; }
+        String id = next.getStringExtra("game_id");
+        leaveFor(new android.content.Intent(this, GamePicker.class).putExtra(GamePicker.EXTRA_LAUNCH, id).putExtra(GamePicker.EXTRA_RESTART, id)
+                .putExtra(CLEAR_SHADERS, next.getBooleanExtra(CLEAR_SHADERS, false)));
     }
     void confirmQuit() {
         confirm(new AlertDialog.Builder(this,palette.dialogTheme()).setTitle("Quit 3comp?").setMessage("Unsaved progress is lost. In-game saves and save states are kept.")
@@ -191,6 +215,7 @@ public final class Game extends NativeActivity {
     private native void nativeSecondSurface(android.view.Surface surface, int generation);
     private native void nativeSecondTouch(boolean pressed, float x, float y, int width, int height);
     private native void nativeKeyboard(String text, int button);
+    private native void nativeLiveSettings(String json);
     private android.hardware.display.DisplayManager displays;
     private android.app.Presentation secondDisplay;
     /**
@@ -463,7 +488,9 @@ public final class Game extends NativeActivity {
                         if (on) bar.update(now, batteryLevel, batteryCharging);
                     }
                     placePerf();
-                    text = on && bar == null ? now + (batteryLevel >= 0 ? "  " + batteryLevel + "%" + (batteryCharging ? "+" : "") : "") : "";
+                    // the HUD shows the time and the battery; without it the corner shows whichever is switched on
+                    boolean time = on ? bar == null : settings.flag("show_clock"), battery = on ? bar == null : settings.flag("show_battery");
+                    text = (time ? now : "") + (battery && batteryLevel >= 0 ? "  " + batteryLevel + "%" + (batteryCharging ? "+" : "") : "");
                 } else {
                     text = settings.flag("show_clock") ? now : "";
                     if (settings.flag("show_battery")) text += "  " + batteryText + batteryPower();
@@ -507,24 +534,22 @@ public final class Game extends NativeActivity {
         if(settings.flag("show_battery") || exalt) {
             registerReceiver(batteryReceiver,new android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED)); batteryRegistered=true;
         }
-        android.widget.Button menu = new android.widget.Button(this); menu.setText("Pause");
-        // ExaltDS: the sidebar replaces the pause grid here too
-        menu.setContentDescription("Open game pause menu"); menu.setOnClickListener(v -> toggleMenu());
-        if (settings.flag("show_pause_button")) panel(menu, android.view.Gravity.TOP | android.view.Gravity.END, true);
+        if (settings.flag("show_pause_button")) addPauseButton();
         stats = new android.widget.TextView(this); stats.setTextColor(0xffffffff); stats.setBackgroundColor(0x99000000); stats.setTextSize(13); stats.setTypeface(android.graphics.Typeface.MONOSPACE);
         stats.setPadding(dp(6), dp(3), dp(6), dp(3)); stats.setVisibility(android.view.View.GONE);
         fastForward = new android.widget.TextView(this); fastForward.setTextColor(0xffffffff); fastForward.setBackgroundColor(0x99000000); fastForward.setTextSize(13);
         fastForward.setTypeface(android.graphics.Typeface.DEFAULT_BOLD); fastForward.setPadding(dp(6), dp(3), dp(6), dp(3)); fastForward.setVisibility(android.view.View.GONE);
         if (exalt) {
             // ExaltDS keeps the top-left corner for its performance monitor, so the stats share the top right with the fast-forward mark, under it
-            android.widget.LinearLayout corner = new android.widget.LinearLayout(this); corner.setOrientation(android.widget.LinearLayout.VERTICAL);
-            corner.setGravity(android.view.Gravity.END);
-            corner.addView(fastForward, new android.widget.LinearLayout.LayoutParams(-2, -2)); corner.addView(stats, new android.widget.LinearLayout.LayoutParams(-2, -2));
-            panel(corner, android.view.Gravity.TOP | android.view.Gravity.END, false);
+            android.widget.LinearLayout column = new android.widget.LinearLayout(this); column.setOrientation(android.widget.LinearLayout.VERTICAL);
+            column.setGravity(android.view.Gravity.END);
+            column.addView(fastForward, new android.widget.LinearLayout.LayoutParams(-2, -2)); column.addView(stats, new android.widget.LinearLayout.LayoutParams(-2, -2));
+            corner = column;
+            panel(corner, android.view.Gravity.TOP | android.view.Gravity.END, false, -2, -2, dp(8), underPauseButton());
         } else {
             panel(stats, android.view.Gravity.TOP | android.view.Gravity.START, false);
             // under the Pause button when it has the corner
-            panel(fastForward, android.view.Gravity.TOP | android.view.Gravity.END, false, -2, -2, dp(8), settings.flag("show_pause_button") ? dp(64) : dp(8));
+            panel(fastForward, android.view.Gravity.TOP | android.view.Gravity.END, false, -2, -2, dp(8), underPauseButton());
         }
         if (exalt) {
             sidebar = new Sidebar(this, id);
@@ -537,6 +562,47 @@ public final class Game extends NativeActivity {
         if (settings.flag("touch_controls") || settings.flag("touch_screen_button")) addTouchControls();
         inputManager=(android.hardware.input.InputManager)getSystemService(INPUT_SERVICE);
         inputManager.registerInputDeviceListener(inputListener,hud); updateTouchVisibility();
+    }
+    /** The optional on-screen Pause button, in the top right corner; null while it is off. */
+    private android.widget.Button pauseButton;
+    /** ExaltDS: the fast-forward mark and the stats, in the same corner. */
+    private android.view.View corner;
+    /** How far from the top that corner starts: under the Pause button when that is shown. */
+    private int underPauseButton() { return settings.flag("show_pause_button") ? dp(64) : dp(8); }
+    private void addPauseButton() {
+        pauseButton = new android.widget.Button(this); pauseButton.setText("Pause");
+        // ExaltDS: the sidebar replaces the pause grid here too
+        pauseButton.setContentDescription("Open game pause menu"); pauseButton.setOnClickListener(v -> toggleMenu());
+        panel(pauseButton, android.view.Gravity.TOP | android.view.Gravity.END, true);
+    }
+    /** The sidebar's Show pause button switch, from now on. */
+    void usePauseButton(boolean on) {
+        keep("show_pause_button", on);
+        if (on && pauseButton == null) addPauseButton();
+        else if (!on && pauseButton != null) {
+            if (panels.remove(pauseButton)) getWindowManager().removeView(pauseButton);
+            pauseButton = null;
+        }
+        if (corner != null && corner.isAttachedToWindow()) {
+            WindowManager.LayoutParams params = (WindowManager.LayoutParams) corner.getLayoutParams();
+            params.y = underPauseButton();
+            getWindowManager().updateViewLayout(corner, params);
+        }
+    }
+    /**
+     * The sidebar's choices that no command above carries (the overlays, sticks, sound and controller bindings), from
+     * now on: the overlay switches into this launch's copy for the corner's next tick, the rest to the native side.
+     */
+    void useLiveSettings(GameSettings from) {
+        for (String key : new String[]{"show_fps", "show_clock", "show_battery"}) settings.values.put(key, from.values.get(key));
+        if (!settings.flag("show_fps")) nativeStats = "";
+        nativeLiveSettings(from.json());
+    }
+    /** The sidebar's reset of the touch controls' arrangement, which every game shares; which controls show is kept. */
+    void resetTouchLayout() {
+        TouchControls.reset(this);
+        placeTouchControls();
+        updateTouchVisibility();
     }
     // --- touch controls (TouchControls) and, on a phone, the layout for each way it is held ---------------------
     /**
@@ -840,7 +906,7 @@ public final class Game extends NativeActivity {
                 .setPositiveButton("Restart",(d,w) -> {
                     String id=getIntent().getStringExtra("game_id");
                     android.content.Intent next=new android.content.Intent(getIntent());
-                    try { GameSettings.load(this,id).apply(next,GameImport.active(this,id)); pendingRestart=next; finish(); }
+                    try { GameSettings.load(this,id).apply(next,GameImport.active(this,id)); restartFrom(next); }
                     catch(Exception e) { nativeCommand(RESTART); }
                 }).setNegativeButton("Cancel",null)
                 .setOnDismissListener(d -> nativeCommand(RESUME)));
@@ -1012,7 +1078,7 @@ public final class Game extends NativeActivity {
         nativeCommand(PAUSE);
         confirm(new AlertDialog.Builder(this,palette.dialogTheme()).setTitle("Switch games?")
             .setMessage("Unsaved progress in the current game will be lost. In-game saves are kept.")
-            .setPositiveButton("Switch",(d,w)->{ pendingRestart=next; finish(); })
+            .setPositiveButton("Switch",(d,w)->{ restartFrom(next); })
             .setNegativeButton("Cancel",null).setOnDismissListener(d->nativeCommand(RESUME)));
     }
     void openSettings() {
@@ -1024,7 +1090,7 @@ public final class Game extends NativeActivity {
                     android.content.Intent next=new android.content.Intent(getIntent());
                     try { GameSettings.load(this,id).apply(next,GameImport.active(this,id)); }
                     catch(Exception e) { showNativeMessage(e.getMessage()); nativeCommand(RESUME); return; }
-                    pendingRestart = next; finish();
+                    restartFrom(next);
                 }, () -> nativeCommand(RESUME),null,null,null);
         } catch(Exception e) { showNativeMessage(e.getMessage()); nativeCommand(RESUME); }
     }
@@ -1194,37 +1260,18 @@ public final class Game extends NativeActivity {
         // after the runtime stopped, so the saved log ends with its last lines
         if (exalt && isFinishing() && getIntent().getStringExtra("game_id") != null) FlightLog.close(this, getIntent().getStringExtra("game_id"));
         if (saveGuard != null) {
+            // the saves are closed and still locked: the one safe moment to copy them out
+            SaveSyncAndroid.afterExit(this, getIntent().getStringExtra("game_id"));
             try { saveGuard.close(); } catch (java.io.IOException e) { android.util.Log.w("Zakuro", "Closing save lock", e); }
             saveGuard = null;
         }
-        if (pendingHome != null) {
-            android.content.Intent home = pendingHome.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
-            pendingHome = null;
-            android.content.Context application = getApplicationContext();
-            new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> application.startActivity(home));
-        }
         if (pendingRestart != null) {
-            android.content.Intent next = startsInFreshProcess(pendingRestart);
+            android.content.Intent next = pendingRestart;
             pendingRestart = null;
             next.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
             android.content.Context application = getApplicationContext();
             new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> GameLaunch.start(application, next));
         }
-    }
-    /**
-     * The launch that starts the game again. OpenGL ES starts once a process (zakuro-gpu Gles::new), so a game drawn
-     * with it starts again from the picker, which ends this process first (GamePicker.EXTRA_RESTART). The picker launch
-     * keeps the saved settings but not a shader clearing (CLEAR_SHADERS), Vulkan's alone.
-     */
-    private android.content.Intent startsInFreshProcess(android.content.Intent next) {
-        String json = next.getStringExtra("advanced");
-        try {
-            if (!exalt || json == null || !new org.json.JSONObject(json).optBoolean("gles_renderer")) return next;
-        } catch (org.json.JSONException e) {
-            throw new IllegalStateException("The launch settings of " + next.getStringExtra("game_id") + " are not JSON", e);
-        }
-        String id = next.getStringExtra("game_id");
-        return new android.content.Intent(this, GamePicker.class).putExtra(GamePicker.EXTRA_LAUNCH, id).putExtra(GamePicker.EXTRA_RESTART, id);
     }
     @Override public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);

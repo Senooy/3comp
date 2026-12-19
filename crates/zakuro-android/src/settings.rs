@@ -141,6 +141,9 @@ impl Default for Console {
     }
 }
 
+/// The top screen's own width, in its pixels: 5:3 at 240 rows.
+pub const CONSOLE_TOP_WIDTH: f32 = 400.0;
+
 /// Stable Intent `advanced` JSON contract, shared with the Java settings editor.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -280,7 +283,7 @@ impl Default for Advanced {
             layout: Layout::Stacked,
             filter: Filter::Smooth,
             integer_scale: false,
-            top_width: 400.0,
+            top_width: CONSOLE_TOP_WIDTH,
             stretch: false,
             swap_screens: false,
             dual_display: false,
@@ -411,6 +414,18 @@ impl Advanced {
         settings.validate();
         Ok(settings)
     }
+    /// What the menu changes during play beyond what the bridge's commands carry: the sticks, the sound, the
+    /// controller's bindings and the frame stats. The rest of `from` waits for the next start.
+    pub fn take_live(&mut self, from: Self) {
+        self.controller_bindings = from.controller_bindings;
+        self.left_stick = from.left_stick;
+        self.right_stick = from.right_stick;
+        self.deadzone = from.deadzone;
+        self.cursor_speed = from.cursor_speed;
+        self.volume = from.volume;
+        self.mute = from.mute;
+        self.show_fps = from.show_fps;
+    }
     pub fn validate(&mut self) {
         fn bounded(value: f32, min: f32, max: f32, fallback: f32) -> f32 {
             if value.is_finite() {
@@ -419,7 +434,7 @@ impl Advanced {
                 fallback
             }
         }
-        self.top_width = bounded(self.top_width, 320.0, 800.0, 400.0);
+        self.top_width = bounded(self.top_width, 320.0, 800.0, CONSOLE_TOP_WIDTH);
         self.gyro_sensitivity = bounded(self.gyro_sensitivity, 0.0, 5.0, 1.0);
         self.stick_motion_sensitivity = bounded(self.stick_motion_sensitivity, 0.0, 5.0, 1.0);
         self.cursor_speed = bounded(self.cursor_speed, 0.1, 5.0, 1.0);
@@ -542,6 +557,22 @@ impl Advanced {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_running_game_takes_the_menus_live_settings_and_no_others() {
+        let mut running = Advanced::default();
+        let menu = Advanced::parse(
+            r#"{"controller_bindings":{"106":"quick_save"},"left_stick":"dpad","right_stick":"cursor","deadzone":0.3,
+                "cursor_speed":2.0,"volume":0.5,"mute":true,"show_fps":true,"audio_queue_managed":false,"new_3ds":true}"#,
+        )
+        .unwrap();
+        running.take_live(menu);
+        assert_eq!(running.binding(106), Some(Binding::QuickSave));
+        assert_eq!((running.left_stick, running.right_stick), (LeftStick::Dpad, RightStick::Cursor));
+        assert_eq!((running.deadzone, running.cursor_speed, running.volume), (0.3, 2.0, 0.5));
+        assert!(running.mute && running.show_fps);
+        // these are read as the game starts
+        assert!(running.audio_queue_managed && !running.new_3ds);
+    }
     #[test]
     fn the_half_res_bottom_screen_is_off_unless_turned_on() {
         assert!(!Advanced::default().half_res_bottom);

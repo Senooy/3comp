@@ -56,6 +56,25 @@ Optional `textures/` PNGs and `pack.json` are imported only when selected;
 `sysdata/shared_font.bin` and `sysdata/CFL_Res.dat` are recognized when supplied.
 Other build outputs, source files and unrelated files are not copied.
 
+### System files from your own 3DS
+
+Without them 3comp draws the shared font (the kanji and other characters many games
+take from the console) from a font on the device, and Miis from its own parts. In
+Pokémon X/Y/OR/AS with Japanese selected the kanji then look a little different from
+the console's. To use your 3DS's own, open **Console Settings > Import System Files**
+and pick one file at a time. They are what an emulator keeps in its `nand` folder
+(an Artic Setup Tool dump has them), each an NCCH `.app`:
+
+- the shared font's archive, whose standard font (`cbf_std`) is used; the Chinese, Korean
+  and Taiwanese fonts are not;
+- the Mii data's archive, which holds `CFL_Res.dat`.
+
+The font file itself (`cbf_std.bcfnt`, packed or not), a font block dumped from memory,
+a raw `CFL_Res.dat` and a game that holds Mii data (Animal Crossing: New Leaf) work as well. The
+files are recognised by what is in them, not by their names, and the 3DS's own
+copies must be decrypted. They are kept once for every game and read when a game
+starts. Nothing of them is shipped with 3comp.
+
 ## Mods
 
 Open a game's **Settings** and choose **Import mod…**, then select the mod's

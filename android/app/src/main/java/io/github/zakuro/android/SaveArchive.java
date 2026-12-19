@@ -175,6 +175,70 @@ final class SaveArchive {
         if (retired != null) cleanup(retired);
     }
 
+    /** Changes a copy of the game's saves (SaveSync): it is handed the copy's user folder. */
+    interface Edit { void apply(Path user) throws IOException; }
+
+    /** Makes an edited copy of the live saves the live ones, as a restore does: the old ones become user.previous. */
+    static void replace(File filesDir, String titleId, Edit edit) throws IOException {
+        Path parent = parent(filesDir, titleId), work = Files.createTempDirectory(parent, "save-stage-");
+        try { commit(filesDir, titleId, parent, stageEdit(filesDir, titleId, work, edit)); }
+        finally { cleanup(work); }
+    }
+
+    /** Makes an edited copy of the live saves the earlier ones (user.previous) without touching the live ones. */
+    static void keepAsPrevious(File filesDir, String titleId, Edit edit) throws IOException {
+        Path parent = parent(filesDir, titleId), previous = parent.resolve("user.previous");
+        Path work = Files.createTempDirectory(parent, "save-stage-");
+        try {
+            Path staged = stageEdit(filesDir, titleId, work, edit);
+            Path retired = work.resolve("retired");
+            if (exists(previous)) Files.move(previous, retired);
+            try { Files.move(staged, previous); }
+            catch (IOException failure) {
+                // put the older copy back before the work folder, and it with it, is deleted
+                if (exists(retired)) Files.move(retired, previous);
+                throw failure;
+            }
+        } finally { cleanup(work); }
+    }
+
+    /**
+     * Puts what an edit makes at these paths (below user/) into the live saves, where it replaces no save: there is
+     * nothing to go back to, so user.previous stays what it was. Each path moves in whole.
+     */
+    static void add(File filesDir, String titleId, List<String> paths, Edit edit) throws IOException {
+        Path parent = parent(filesDir, titleId), work = Files.createTempDirectory(parent, "save-stage-");
+        try {
+            Path staged = stageEdit(filesDir, titleId, work, edit);
+            for (String path : paths) {
+                Path from = below(staged, path), to = below(parent.resolve("user"), path);
+                if (!exists(from)) continue;
+                Files.createDirectories(to.getParent());
+                deleteTree(to);
+                Files.move(from, to);
+            }
+        } finally { cleanup(work); }
+    }
+
+    private static Path stageEdit(File filesDir, String titleId, Path work, Edit edit) throws IOException {
+        recover(filesDir, titleId);
+        Path user = parent(filesDir, titleId).resolve("user"), staged = work.resolve("user");
+        if (exists(user)) copyTree(user, staged); else Files.createDirectory(staged);
+        edit.apply(staged);
+        return staged;
+    }
+
+    /** What is in the live saves at relative (below user/) and under it, that itself first; nothing when it isn't there. */
+    static List<Path> list(File filesDir, String titleId, String relative) throws IOException {
+        Path user = parent(filesDir, titleId).resolve("user"), path = saveFile(filesDir, titleId, relative);
+        List<Path> paths = new ArrayList<>();
+        if (exists(path)) collect(user, path, paths, new long[2]);
+        return paths;
+    }
+
+    /** The folder a game's saves and their copies are in (savedata/<title>), made if missing. */
+    static File directory(File filesDir, String titleId) throws IOException { return parent(filesDir, titleId).toFile(); }
+
     /** Whether a restore or import left the earlier saves as user.previous, which undoRestore puts back. */
     static boolean hasPrevious(File filesDir, String titleId) throws IOException {
         Path parent = parent(filesDir, titleId);
@@ -436,7 +500,7 @@ final class SaveArchive {
         return below(user, relative);
     }
 
-    private static Path below(Path root, String relative) throws IOException {
+    static Path below(Path root, String relative) throws IOException {
         if (relative.isEmpty()) return root;
         validateName("user/" + relative);
         Path path = root;
@@ -728,7 +792,7 @@ final class SaveArchive {
     private static void cleanup(Path path) {
         try { deleteTree(path); } catch (IOException ignored) { /* Retain remnants if cleanup cannot finish. */ }
     }
-    private static void deleteTree(Path path) throws IOException {
+    static void deleteTree(Path path) throws IOException {
         if (Files.isDirectory(path, NOFOLLOW)) {
             try (DirectoryStream<Path> children = Files.newDirectoryStream(path)) {
                 for (Path child : children) deleteTree(child);

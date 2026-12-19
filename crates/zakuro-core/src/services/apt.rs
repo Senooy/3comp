@@ -79,17 +79,22 @@ fn shared_font(system: &mut System) -> Option<(u32, u32)> {
         .iter()
         .map(std::path::PathBuf::from)
         .chain(SHARED_FONT_PATHS.iter().filter_map(|path| Some(data_dir.as_ref()?.join(path))))
+        .chain(system.config.shared_font.clone())
         .find_map(|path| std::fs::read(path).ok());
 
-    let data = match dump {
-        Some(mut data) if data.len() > 0x84 && matches!(&data[0x80..0x84], b"CFNU" | b"CFNT") => {
+    let data = match dump.map(|file| crate::services::shared_font::block_from_file(&file)) {
+        Some(Ok(Some(mut data))) => {
             // a dump taken from a console may have been captured before the
             // system finished loading it, make sure it reads as loaded.
             data[0..4].copy_from_slice(&FONT_STATUS_LOADED.to_le_bytes());
             data
         }
-        Some(_) => {
-            log::warn!("the shared font dump does not contain a CFNT structure, ignoring it");
+        Some(Ok(None)) => {
+            log::warn!("the shared font file is not a font of the console's, ignoring it");
+            return None;
+        }
+        Some(Err(problem)) => {
+            log::warn!("the shared font file can't be used, ignoring it: {problem}");
             return None;
         }
         None => {

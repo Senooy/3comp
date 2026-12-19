@@ -123,6 +123,10 @@ final class EmblemGames {
     static final Entry PERSONA_Q = plain("0004000000123400", "Persona Q: Shadow of the Labyrinth", "CTR-P-AQQE", null);
     static final Entry PERSONA_Q2 = plain("00040000001D7100", "Persona Q2: New Cinema Labyrinth", "CTR-P-AQ2E", null);
     static final Entry MH_GENERATIONS = plain("0004000000187000", "Monster Hunter Generations", "CTR-P-BXXE", null);
+    static final Entry OCARINA_OF_TIME = plain("0004000000033500", "Ocarina of Time 3D", "CTR-P-AQEE", "16:9");
+    // its 16:9 is made for its v1.1 update's code alone; without it the runtime keeps the top screen 5:3
+    static final Entry MAJORAS_MASK = plain("0004000000125500", "Majora's Mask 3D", "CTR-P-AJRE", "16:9");
+    static final Entry LUIGIS_MANSION = plain("00040000001D1900", "Luigi's Mansion", "CTR-P-BGNE", "16:9");
     /**
      * Titles that read the C-stick only when the console says it is a New 3DS: Smash asks for its Circle Pad Pro-style
      * link (ir:USER) only then, so with the Old 3DS model the right stick never reaches it. They start with "New 3DS Mode"
@@ -133,7 +137,7 @@ final class EmblemGames {
     private static final Entry[] KNOWN = {AWAKENING, AWAKENING_EUR, ECHOES, FATES, FATES_VOW, POKEMON_X, X_LEGACY, POKEMON_Y, Y_LEGACY, OMEGA_RUBY, RUTILE_RUBY, RUTHLESS_RUBY, ALPHA_SAPPHIRE,
             STAR_SAPPHIRE, SUN, MOON,
             ULTRA_SUN, SUPERNOVA_SUN, PHOTONIC_SUN, ULTRA_MOON, PENUMBRA_MOON, SMASH, KIRBY_ROBOBOT, KIRBY_TRIPLE, NSMB2, PAPER_MARIO, MARIO_KART,
-            PERSONA_Q, PERSONA_Q2, MH_GENERATIONS};
+            PERSONA_Q, PERSONA_Q2, MH_GENERATIONS, OCARINA_OF_TIME, MAJORAS_MASK, LUIGIS_MANSION};
     /** The known games, then the others the player set up, in the order they came (so a game's index stays). */
     static volatile Entry[] ALL = KNOWN;
     /** Where the others are kept: a line each, its title ID, cart code and name apart by tabs. */
@@ -220,10 +224,16 @@ final class EmblemGames {
         return found;
     }
 
+    private static boolean known(String id) {
+        for (Entry e : KNOWN) if (e.id.equalsIgnoreCase(id)) return true;
+        return false;
+    }
+
     /** Reads the games set up that 3comp doesn't know: before a page or the game uses the entries. */
     static synchronized void loadOthers(Context c) {
         List<Entry> all = new ArrayList<>(java.util.Arrays.asList(KNOWN));
-        for (String[] parts : others(c)) all.add(identified(parts[0], parts[1], parts[2]));
+        // a game set up before 3comp knew it keeps its line here, and is listed once, as the known one
+        for (String[] parts : others(c)) if (!known(parts[0])) all.add(identified(parts[0], parts[1], parts[2]));
         ALL = all.toArray(new Entry[0]);
         // a game set up whose entry is gone has no place in the picker: say so rather than hide it silently
         for (String id : installed(c)) if (entry(id) == null)

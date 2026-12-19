@@ -63,10 +63,12 @@ public final class UpdaterCheck {
         // 3comp starts again at 1.0.0: the release it came from is not offered again, its next one is
         require(!ExaltUpdater.newer("v1.0.0", "1.0.0"));
         require(ExaltUpdater.newer("v1.0.1", "1.0.0"));
-        // the changelog shown: no hash line, no Markdown marks
-        require(ExaltUpdater.readableNotes("## Fixes\r\n- *Fixed* **a** [crash](https://x.test/1)\r\n  - on start\r\n\r\nSHA-256: " + HASH + "\r\n")
-                .equals("Fixes\n• Fixed a crash\n  • on start"));
-        require(ExaltUpdater.readableNotes(null).isEmpty());
+        // the changelog shown: headings, titles and bullets told apart, bold kept, no blank lines, hash line or other marks
+        java.util.List<Changelog.Line> lines = Changelog.lines("All since 1.1.\r\n\r\n## Fixes\r\n\r\n**Mods**\r\n- *Fixed* **a** [crash](https://x.test/1) in `x.dll`\r\n  - on start\r\n\r\nSHA-256: " + HASH + "\r\n");
+        StringBuilder shown = new StringBuilder();
+        for (Changelog.Line line : lines) shown.append(line.kind).append(line.depth).append(' ').append(String.join("|", line.runs)).append('\n');
+        require(shown.toString().equals("TEXT0 All since 1.1.\nHEADING0 Fixes\nTITLE0 Mods\nBULLET0 Fixed |a| crash in x.dll\nBULLET1 on start\n"));
+        require(Changelog.lines(null).isEmpty());
         System.out.println("UpdaterCheck: " + checks + " checks passed");
     }
 }

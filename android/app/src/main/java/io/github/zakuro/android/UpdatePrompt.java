@@ -3,6 +3,7 @@ package io.github.zakuro.android;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Context;
+import android.text.SpannableStringBuilder;
 import android.util.Log;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -86,19 +87,19 @@ final class UpdatePrompt {
         String text = String.format(Locale.ROOT,
                 "Download %.0f MB and install it? The app closes to install, so save in a running game first. Games, saves and settings stay.",
                 release.size / 1048576.0);
-        String notes = ExaltUpdater.readableNotes(release.notes);
-        if (!notes.isEmpty()) text += "\n\n" + notes;
         AlertDialog.Builder question = window.question().setTitle(Glass.APP_NAME + " " + release.tag + " is available")
                 .setPositiveButton("Update", (x, w) -> update(activity, window, release)).setNegativeButton("Not now", null);
         // one view, not a message beside it: with both, Android's dialog squeezes its buttons out under a long text
-        AlertDialog dialog = question.setView(scrolling(question.getContext(), text)).create();
+        AlertDialog dialog = question.setView(scrolling(question.getContext(), text, release.notes)).create();
         window.show(dialog);
         // it comes up by itself, under a player's thumbs: Not now is chosen, so a stray A doesn't start a download
         if (atStart && dialog.isShowing()) Palette.confirmKeys(dialog);
     }
 
     /** The question and the whole changelog; the D-pad scrolls them. */
-    private static ScrollView scrolling(Context c, String content) {
+    private static ScrollView scrolling(Context c, String question, String notes) {
+        SpannableStringBuilder content = new SpannableStringBuilder(question);
+        Changelog.append(c, content, notes);
         TextView text = new TextView(c);
         text.setText(content);
         text.setId(android.R.id.message); // Palette.dialog colours a question's message by this id, for 3comp's own look
@@ -106,6 +107,9 @@ final class UpdatePrompt {
         text.setPadding(pad, pad / 2, pad, 0);
         ScrollView scroll = new ScrollView(c);
         scroll.addView(text);
+        Glass.fadeEdges(scroll);
+        scroll.setDefaultFocusHighlightEnabled(false); // it would grey the whole changelog while the D-pad scrolls
+        scroll.setScrollbarFadingEnabled(false); // a long changelog shows that there is more below
         return scroll;
     }
 

@@ -20,6 +20,8 @@ import android.widget.*;
 public final class ExaltHome extends Activity {
     /** The installed game's title ID; with none, the page sets a game up. */
     static final String EXTRA_GAME = "emblem_game";
+    /** With EXTRA_GAME: update the game's code at once (the picker's Update the game's code window). */
+    static final String EXTRA_REBUILD = "emblem_rebuild";
     /** With no game, the page sets up every game of a folder (BatchSetup) instead of one. */
     static final String EXTRA_BATCH = "emblem_batch";
     // SetupWizard's pickers use 1, 4, 7, 8 and 9
@@ -46,6 +48,7 @@ public final class ExaltHome extends Activity {
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         EmblemGames.migrate(this);
+        if (state == null) GamePicker.noteClosing(getIntent());
         id = state == null ? getIntent().getStringExtra(EXTRA_GAME) : state.getString(EXTRA_GAME, getIntent().getStringExtra(EXTRA_GAME));
         if (id != null && !EmblemGames.installed(this).contains(id)) id = null;
         entry = EmblemGames.entry(id);
@@ -56,6 +59,7 @@ public final class ExaltHome extends Activity {
         if (wizard == null && batch == null && id == null) wizard = new SetupWizard(this, look, null);
         build();
         Work.attach(workPage, pageKey());
+        if (state == null && id != null && getIntent().getBooleanExtra(EXTRA_REBUILD, false) && !busy && codeOutdated()) rebuild();
     }
 
     @Override protected void onResume() {
@@ -441,7 +445,7 @@ public final class ExaltHome extends Activity {
         android.content.Context app = getApplicationContext();
         // another game may still run in the background (left with Home): ask before its process ends
         new Thread(() -> {
-            String running = GamePicker.runningGame(app);
+            String running = GamePicker.openGame(app);
             if (running != null && !running.equals(game)) {
                 runOnUiThread(() -> {
                     if (isFinishing() || isDestroyed()) return;
@@ -469,6 +473,7 @@ public final class ExaltHome extends Activity {
                 runOnUiThread(() -> { launching(false); status.setText(e.getMessage()); refresh(); });
                 return;
             }
+            SaveSyncAndroid.beforeLaunch(this, game);
             GameImport.recoverBeforeLaunch(app, game);
             // making the Intent may re-stage mods, so it is made here, off the UI thread
             Intent ready = null;

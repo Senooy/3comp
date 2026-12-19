@@ -48,7 +48,7 @@ final class GameSettings {
     /** Where the bottom screen can go over the top one (popup_place, pip_place), in bridge.rs's INSET_PLACES order. */
     static final String INSET_PLACES = "bottom|bottom_left|bottom_right|top_left|top_right";
     /** What drawing through OpenGL ES leaves out, for its setting here and in the game's menu (GameMenus). */
-    static final String GLES_NOTE = "OpenGL ES is for devices whose Vulkan is slow or unreliable. With it, games with enhancements, like Pokémon and Fire Emblem, keep 16:9, 60 fps, No Outlines and the glow and bloom changes, but frame interpolation, the half-resolution bottom screen and HD videos need Vulkan. The resolution can't change while the game runs.";
+    static final String GLES_NOTE = "OpenGL ES is for devices whose Vulkan is slow or unreliable. Frame interpolation, the half-resolution bottom screen and HD videos need Vulkan, and the resolution can't change while the game runs.";
     static final Setting[] ALL = {
         flag("Display", "half_res_bottom", "Half-res bottom screen", false, "At 2× and 4× resolution, draw the bottom screen at half of it (1× and 2×), which saves GPU time. Does nothing at 1× and 3×. Requires restart."),
         flag("Display", "dual_display", "Bottom screen on second display", false, "Top screen on this display, bottom screen on a connected presentation display. Disconnecting restores the selected layout. Swap screens reverses the routing."),
@@ -138,7 +138,18 @@ final class GameSettings {
         flag("Advanced", "gpu_readback", "GPU screen readback", false, "Troubleshooting: copy the GPU screens back before presenting instead of sharing GPU images. Can reduce performance."),
         flag("Advanced", "turnip_sysmem", "Turnip: render in system memory", false, "Custom Mesa/Turnip drivers only (TU_DEBUG=sysmem). Testing option for a black block in a screen corner; may cost performance. Requires restart."),
     };
+    static Setting setting(String key) {
+        for (Setting setting : ALL) if (setting.key.equals(key)) return setting;
+        throw new IllegalArgumentException("No such setting: " + key);
+    }
     static final String[] BINDING_TARGETS = {"fast_forward","fast_forward_down","touch_screen","quick_save","quick_load","a","b","x","y","l","r","zl","zr","start","select","up","down","left","right","none","motion_gate"};
+    /** The values the menus offer for the stick and sound numbers (GameMenus, Sidebar), and their names. */
+    static final float[] DEADZONES = {0f, 0.05f, 0.1f, 0.15f, 0.2f, 0.25f, 0.3f, 0.4f, 0.5f};
+    static final String[] DEADZONE_NAMES = {"0%", "5%", "10%", "15%", "20%", "25%", "30%", "40%", "50%"};
+    static final float[] CURSOR_SPEEDS = {0.5f, 0.75f, 1f, 1.5f, 2f, 3f, 4f, 5f};
+    static final String[] CURSOR_SPEED_NAMES = {"0.5×", "0.75×", "1×", "1.5×", "2×", "3×", "4×", "5×"};
+    static final float[] VOLUMES = {1f, 0.9f, 0.8f, 0.7f, 0.6f, 0.5f, 0.4f, 0.3f, 0.2f, 0.1f, 0f}; // loudest first: a step turns it down
+    static final String[] VOLUME_NAMES = {"100%", "90%", "80%", "70%", "60%", "50%", "40%", "30%", "20%", "10%", "0%"};
     final String id;
     /** The player's name for the game ("" for none); its key is the game's ID with NAME after it. */
     String name;
@@ -185,7 +196,7 @@ final class GameSettings {
     static String name(Context context, String id) { return preferences(context).getString(id + NAME, "").trim(); }
     static GameSettings load(Context context, String id) {
         GameSettings settings = from(preferences(context).getAll(), id);
-        if (Exalt.is(context)) { settings.secondDisplayOnce(context); settings.deviceHudOnce(context); settings.oneScreenOnce(context); settings.newConsoleOnce(context); settings.consoleLanguageOnce(context); }
+        if (Exalt.is(context)) { settings.secondDisplayOnce(context); settings.deviceHudOnce(context); settings.clockOnce(context); settings.oneScreenOnce(context); settings.newConsoleOnce(context); settings.consoleLanguageOnce(context); }
         return settings;
     }
     /**
@@ -201,6 +212,17 @@ final class GameSettings {
         boolean on = flag("show_clock");
         values.put("device_hud", on);
         preferences.edit().putBoolean(id + ".advanced.device_hud", on).putBoolean(marker, true).commit();
+    }
+    /**
+     * 3comp: the clock is an overlay of its own again, shown when the device HUD is off. Once per game it starts off:
+     * since the HUD took its place (deviceHudOnce) no clock has shown without the HUD, whatever its old switch holds.
+     */
+    private void clockOnce(Context context) {
+        String marker = id + CLOCK_ONCE;
+        SharedPreferences preferences = preferences(context);
+        if (preferences.getBoolean(marker, false)) return;
+        values.put("show_clock", false);
+        preferences.edit().putBoolean(id + ".advanced.show_clock", false).putBoolean(marker, true).commit();
     }
     private void secondDisplayOnce(Context context) {
         String marker = id + DUAL_DISPLAY_ONCE;
@@ -268,12 +290,12 @@ final class GameSettings {
         }
         edit.commit();
     }
-    private static final String DEVICE_HUD_ONCE = ".device_hud_from_clock", DUAL_DISPLAY_ONCE = ".dual_display_auto",
+    private static final String DEVICE_HUD_ONCE = ".device_hud_from_clock", CLOCK_ONCE = ".clock_overlay_off", DUAL_DISPLAY_ONCE = ".dual_display_auto",
             ONE_SCREEN_ONCE = ".one_screen_auto", NEW_CONSOLE_ONCE = ".new_3ds_auto", CONSOLE_LANGUAGE_ONCE = ".console_language";
     /** For a reset: the next load makes the once-per-game choices above again. */
     static void forgetOnce(Context context, String id) {
-        preferences(context).edit().remove(id + DEVICE_HUD_ONCE).remove(id + DUAL_DISPLAY_ONCE).remove(id + ONE_SCREEN_ONCE)
-                .remove(id + NEW_CONSOLE_ONCE).commit();
+        preferences(context).edit().remove(id + DEVICE_HUD_ONCE).remove(id + CLOCK_ONCE).remove(id + DUAL_DISPLAY_ONCE)
+                .remove(id + ONE_SCREEN_ONCE).remove(id + NEW_CONSOLE_ONCE).commit();
     }
     static boolean hasSecondDisplay(Context context) {
         android.hardware.display.DisplayManager displays = context.getSystemService(android.hardware.display.DisplayManager.class);

@@ -341,6 +341,11 @@ final class ExaltSetup {
     static final String OUTDATED = "3comp was updated, so this game's code has to be updated to match before it plays. "
             + "On the game's page, choose Update the game's code: it reuses the code built before, so it takes a few minutes, not a full setup.";
 
+    /** A start refused because the game's code doesn't match this app (codeOutdated): the picker offers the update. */
+    static final class CodeOutdated extends IOException {
+        CodeOutdated() { super(OUTDATED); }
+    }
+
     /** Beside the installed title.so: what this app compiled into it (code_cache::identity). */
     private static final String BUILT_FROM = "code/built-from";
 
@@ -365,7 +370,7 @@ final class ExaltSetup {
      */
     static boolean codeOutdated(Context c, String id) throws IOException {
         File builtFrom = builtFrom(c, id);
-        if (!builtFrom.isFile()) return installedUpdate(c, id) != null;
+        if (!builtFrom.isFile()) return installedUpdate(c, id) != null || abiRetired(c, id);
         return !codeIdentity(c, id).equals(new String(Files.readAllBytes(builtFrom.toPath()), StandardCharsets.US_ASCII));
     }
 
@@ -495,6 +500,19 @@ final class ExaltSetup {
      * and offers the update.
      */
     static boolean codeUnrecorded(Context c, String id) throws IOException { return !builtFrom(c, id).isFile(); }
+
+    /**
+     * Whether the installed title.so uses an ABI this app no longer runs: code set up before builds were recorded
+     * (codeUnrecorded) may predate fast memory (ABI 9), and the runtime would refuse it at start.
+     */
+    private static boolean abiRetired(Context c, String id) throws IOException {
+        File code = new File(GameImport.active(c, id), "code/title.so");
+        if (!code.isFile()) return false;
+        try (java.nio.channels.FileChannel file = java.nio.channels.FileChannel.open(code.toPath(), java.nio.file.StandardOpenOption.READ)) {
+            int abi = NativeLibrary.inspect(file).abi;
+            return abi < NativeLibrary.OLDEST_ABI || abi > NativeLibrary.ABI;
+        }
+    }
 
     private static File builtFrom(Context c, String id) throws IOException { return new File(GameImport.active(c, id), BUILT_FROM); }
 

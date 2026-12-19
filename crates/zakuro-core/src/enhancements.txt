@@ -12,6 +12,25 @@
 # it showed in testing. turning an enhancement off puts back what its code
 # changed, so a game goes back to its own frame rate.
 
+= 0004000000033500 The Legend of Zelda: Ocarina of Time 3D (USA)
+# 16:9: the view setup divides the viewport's width by its height into the aspect its projection uses, at 0x478E90
+# (vdiv.f32 s25, s1, s0). The bl stands in for it, the code at 0x4C99B0 (the zeros after the text) repeats the divide
+# and makes a 5:3 result 16/15 as wide. Found by watching the stored aspect being written.
+16:9 | rev0 | 3comp | Draws the top screen's 3D wider for 16:9: set the top screen shape to 16:9 too. The 2D on the top screen, menus and text, is stretched a little
+004C99B0 EEC0CA80
+004C99B4 EE1CCA90
+004C99B8 E59F3014
+004C99BC E04CC003
+004C99C0 E59F3010
+004C99C4 E15C0003
+004C99C8 3D9F0A03
+004C99CC 3E6CCA80
+004C99D0 E12FFF1E
+004C99D4 3FCCCCCD
+004C99D8 00133333
+004C99DC 3F888889
+00478E90 EB0142C6
+
 = 0004000000054000 Super Mario 3D Land (USA)
 60 FPS | rev0 | Hazerou | The whole game runs twice as fast with it.
 D3000000 15000000
@@ -274,8 +293,8 @@ D3000000 00000000
 0037A144 00000000
 0038C454 E320F000
 D2000000 00000000
-60 FPS | rev3 | Reshiban | The whole game runs twice as fast with it.
-28C650C1 00000000
+# No 60 FPS code: its 60 fps doubles the game's speed, and the game has native 60 fps at its own speed built in
+# (oras-mods' native60.c). Reshiban's code was 28C650C1 00000000 (rev3).
 
 = 000400000011C500 Pokémon Alpha Sapphire (USA)
 # 16:9: the camera's perspective setter (fovy s0, aspect s1, near s2, far s3), which every top-screen camera
@@ -341,12 +360,29 @@ D3000000 00000000
 0037A144 00000000
 0038C454 E320F000
 D2000000 00000000
-60 FPS | rev3 | Reshiban | The whole game runs twice as fast with it.
-28C650C1 00000000
+# No 60 FPS code: its 60 fps doubles the game's speed, and the game has native 60 fps at its own speed built in
+# (oras-mods' native60.c). Reshiban's code was 28C650C1 00000000 (rev3).
 
 = 0004000000125500 The Legend of Zelda: Majora's Mask 3D (USA)
 60 FPS | rev2 | NanashiFinal13 | The whole game runs twice as fast with it.
 206A3A14 00000001
+
+# 16:9: Ocarina of Time 3D's (see there) in this game's view setup, 0x18D534 (vdiv.f32 s1, s2, s0), the code at 0x61D1B0.
+# The addresses are the v1.1 update's.
+16:9 | update 1 | 3comp | Draws the top screen's 3D wider for 16:9: set the top screen shape to 16:9 too. The 2D on the top screen, menus and text, is stretched a little
+0061D1B0 EEC10A00
+0061D1B4 EE10CA90
+0061D1B8 E59F3014
+0061D1BC E04CC003
+0061D1C0 E59F3010
+0061D1C4 E15C0003
+0061D1C8 3D9F0A03
+0061D1CC 3E600A80
+0061D1D0 E12FFF1E
+0061D1D4 3FCCCCCD
+0061D1D8 00133333
+0061D1DC 3F888889
+0018D534 EB123F1D
 
 = 0004000000136D00 Inazuma Eleven GO: Chrono Stones Thunderflash (EUR)
 60 FPS | rev0 | lucky | Some things may run faster with it.
@@ -1804,3 +1840,23 @@ Combat 60 fps | rev0 | Awakening-Port | Battles run at 60 fps. A battle asks for
 003D67B8 43D55555
 003D67BC 002A1914
 002A1910 EA04D39A
+
+= 00040000001D1900 Luigi's Mansion (USA)
+# 16:9: the two camera classes build their projection with cot(fovy / 2) / aspect, at 0x303C28 and 0x280CF0
+# (vdiv.f32 s3, s1, s17). Both bls go to the code at 0x4265C0 (the zeros after the text), which makes a 5:3 camera
+# 16/15 as wide.
+16:9 | rev0 | 3comp | Draws the top screen's 3D wider for 16:9: set the top screen shape to 16:9 too. The 2D on the top screen, menus and text, is stretched a little
+004265C0 EE18CA90
+004265C4 E59F3018
+004265C8 E04CC003
+004265CC E59F3014
+004265D0 E15C0003
+004265D4 EEC01AA8
+004265D8 3D9F3A03
+004265DC 3E611A83
+004265E0 E12FFF1E
+004265E4 3FCCCCCD
+004265E8 00133333
+004265EC 3F700000
+00303C28 EB048A64
+00280CF0 EB069632

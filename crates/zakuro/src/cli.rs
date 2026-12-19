@@ -66,8 +66,11 @@ options:
                                    %APPDATA%\\zakuro)
   -h, --help                       show this message
 
-The system font cannot be generated: put a dump at sysdata/shared_font.bin, in
-the working directory or where saves live, for titles that render text with it.
+The system font cannot be copied from a console for you: put the console's own at
+sysdata/shared_font.bin, in the working directory or where saves live, for titles
+that render text with it. It may be a block dumped from memory, the font file
+(cbf_std.bcfnt, packed or not) or the shared font's system archive (.app).
+Without one, a stand-in is drawn from a font on this computer.
 ";
 
 pub fn parse() -> Result<Options, String> {

@@ -374,6 +374,8 @@ typedef struct {
        caller had on its stack there */
     uint8_t has_block;
     uint32_t block[BLOCK_WORDS];
+    /* for a call noted while the update ran: the first word of the object it works on then, its class */
+    uint32_t object_class;
 } Call;
 
 /* a vector the game sets every tick and works matrices out from, a model's translation or a
@@ -640,9 +642,15 @@ static int n60_entered_again(const Context *ctx, uint32_t function) {
 
 /* ---- what the update did, noted as it runs ------------------------------------------------ */
 
+/* the object a noted call works on: the camera for the view update, whose r0 is only a part of it */
+static uint32_t n60_call_object(const Call *call) {
+    return call->function == N60_VIEW_UPDATE ? call->r[1] : call->r[0];
+}
+
 static Call n60_call_here(Context *ctx, uint32_t function) {
     Call call = { .function = function };
     memcpy(call.r, ctx->r, sizeof call.r);
+    call.object_class = mem_read32(ctx, n60_call_object(&call));
     for (int i = 0; i < STACK_ARGUMENTS; i++) call.stack[i] = mem_read32(ctx, ctx->r[13] + 4u * (uint32_t)i);
     memcpy(call.vfp, ctx->vfp, sizeof call.vfp);
     return call;
@@ -1330,6 +1338,29 @@ static int n60_views_between(Context *ctx) {
     return 1;
 }
 
+/* after the update: whether the object of every call it noted still has the class it had then.
+   an update that ends a scene may aim and work out its camera and then destroy it (ORAS: declining
+   a nickname after a catch), and a destructor changes the class word; calls made again on such an
+   object write into freed memory and the game stops for good */
+static int n60_call_object_kept(Context *ctx, const Call *call) {
+    return mem_read32(ctx, n60_call_object(call)) == call->object_class;
+}
+
+static int n60_noted_objects_kept(Context *ctx) {
+    for (int i = 0; i < n60.scene_call_count; i++)
+        if (!n60_call_object_kept(ctx, &n60.scene_calls[i])) return 0;
+    for (int i = 0; i < n60.aim_count; i++) {
+        const Aim *seen = &n60.aims[i];
+        if (seen->tick != n60.tick) continue;
+        if (!n60_call_object_kept(ctx, &seen->call) || (seen->pushes && !n60_call_object_kept(ctx, &seen->push))) return 0;
+    }
+    for (int i = 0; i < n60.node_frame_count; i++) {
+        const NodeFrame *seen = &n60.node_frames[i];
+        if (seen->tick == n60.tick && !n60_call_object_kept(ctx, &seen->call)) return 0;
+    }
+    return 1;
+}
+
 /* after the update: where everything it placed is now, and how many things the halfway
    picture would show away from where tick N has them. nothing is changed. */
 static int n60_measure(Context *ctx) {
@@ -1623,7 +1654,7 @@ RECOMP_OVERRIDE(0x0010E4F4) {
         n60.update_done = n60_clock(ctx);
         int away = n60.away = n60_measure(ctx);
         int draws = scenes && mem_read8(ctx, loop + LOOP_ODD_REFRESH) == 1 && (n60.scene_call_count > 0 || n60_fades()) && !n60.steppers_missed
-            && !n60_layout_fade_starts(ctx) && n60_has_room();
+            && !n60_layout_fade_starts(ctx) && n60_has_room() && n60_noted_objects_kept(ctx);
         if (!draws || (!away && !(n60_flags() & N60_ALWAYS))) return n60_leave(ctx);
         n60_place(ctx, 0);
     }

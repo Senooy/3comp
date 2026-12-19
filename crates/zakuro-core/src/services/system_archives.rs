@@ -177,7 +177,7 @@ fn write_lock_bitmap(out: &mut Vec<u8>, entries: usize) {
 
 /// wraps data in an LZ11 container without actually compressing it, every byte
 /// is emitted as a literal.
-fn lz11_store(data: &[u8]) -> Vec<u8> {
+pub(crate) fn lz11_store(data: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(data.len() + data.len() / 8 + 8);
     out.push(0x11);
     let size = data.len() as u32;

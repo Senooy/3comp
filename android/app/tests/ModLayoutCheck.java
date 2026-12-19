@@ -69,6 +69,12 @@ public final class ModLayoutCheck {
         check(files(r.layers.get(0)).equals(set("romfs/map/unit/a.ctpk.lz", "romfs/map/unit/new.ctpk.lz", "romfs/GameData/GameData.bin.lz", "romfs/GameData/extra.bin.lz")),
                 "bare folders " + files(r.layers.get(0)));
         check(r.notes.toString().contains("README.txt") && !r.notes.toString().contains("__MACOSX"), r.notes.toString());
+        // a patch with a read-me needs none of the game's own names: setup takes it before the game is built
+        File patch = new File(base, "patch");
+        file(patch, "60fps.ips", "p"); file(patch, "README.txt", "r");
+        r = ModLayout.detect(new FolderSource(), new ImportPlan.Entry(patch.getPath(), patch.getName(), true, -1), "Pack", US, PRODUCT.get(US),
+                () -> { throw new AssertionError("the game's files were asked for"); });
+        check(r.layers.size() == 1 && r.notes.toString().contains("README.txt"), "a patch with a read-me " + r.notes);
         // only new files, two of the game's folders deep
         File added = new File(base, "added");
         file(added, "map/unit/new.ctpk.lz", "n");

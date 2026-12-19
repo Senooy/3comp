@@ -265,7 +265,9 @@ final class ModLayout {
             else if (!type.equals("png")) others.add(file);
         }
         Layer base = new Layer(isTitleFolder(picked.name) || picked.name.isEmpty() ? packName : picked.name);
-        List<String> paths = game == null || others.isEmpty() ? null : game.paths();
+        // a patch's read-me has no place in the game, so it is no reason to need the game's own file names
+        boolean placeable = others.stream().anyMatch(file -> file.parts.length > 1 || !DOCUMENTS.contains(extension(file.source.name)));
+        List<String> paths = game == null || !placeable ? null : game.paths();
         if (paths != null) placeInRomfs(new Index(paths), others, base, result.notes);
         else if (!others.isEmpty()) {
             List<String> names = new ArrayList<>();

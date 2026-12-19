@@ -17,6 +17,7 @@ import android.graphics.Insets;
 import android.graphics.Rect;
 import android.graphics.drawable.GradientDrawable;
 import android.hardware.display.DisplayManager;
+import android.net.Uri;
 import android.os.BatteryManager;
 import android.os.Build;
 import android.os.Bundle;
@@ -72,9 +73,9 @@ import static io.github.zakuro.android.Glass.dp;
  * <p>The pictures are loaded once while the picker is open and let go when a game starts, so the picker costs the
  * game nothing.
  *
- * <p>Opening the app starts a game straight away when only one is set up, or the last one played when the player
- * ticked the box; a game's home-screen icon starts that game ({@link #EXTRA_LAUNCH}); the game's menu ("Switch or add
- * game") opens the picker with {@link #EXTRA_CHOOSE}, after warning that unsaved progress will be lost.
+ * <p>Opening the app starts the last game played straight away when the player ticked the box, else it shows the
+ * picker, however many games are set up; a game's home-screen icon starts that game ({@link #EXTRA_LAUNCH}); the
+ * game's menu ("Return to game picker") opens the picker with {@link #EXTRA_CHOOSE}, after warning that unsaved progress will be lost.
  *
  * <p>The game runs in a process of its own (":game", the manifest). Starting another game while one is still running
  * there (left with Home rather than through its menu) ends that process first, after the same warning.
@@ -87,6 +88,10 @@ public final class GamePicker extends Activity implements DisplayManager.Display
     static final String EXTRA_LAUNCH = "emblem_launch";
     /** With EXTRA_LAUNCH, from the game restarting itself: its process ends first, even though it holds that game. */
     static final String EXTRA_RESTART = "emblem_restart";
+    /** From a game that opened this screen on its way out (Game.leaveFor): its title ID. */
+    static final String EXTRA_CLOSING = "emblem_closing";
+    /** That game, until the next start: the player already agreed to leave it, and its saves may still be closing. */
+    private static volatile String closing;
     /** A game starts this long after it is chosen even if the cart's seating never reports back. */
     private static final int SEAT_TIMEOUT_MS = 1200;
 
@@ -133,7 +138,7 @@ public final class GamePicker extends Activity implements DisplayManager.Display
 
     /** The windows: over the top view (OPTIONS, MODS, ADD), or in the grid's place (SETTINGS, the app's own). */
     private enum PickerWindow {
-        NONE, OPTIONS, MODS, SETTINGS, CONSOLE, FOLDER;
+        NONE, OPTIONS, MODS, SETTINGS, CONSOLE, FOLDER, CODE;
         /** In the grid's place, about no game. */
         boolean onGrid() { return this == SETTINGS || this == CONSOLE; }
     }
@@ -141,7 +146,7 @@ public final class GamePicker extends Activity implements DisplayManager.Display
     private enum ConsolePage { MAIN, MONTH, DAY, COUNTRY, LANGUAGE, MIIS, MII }
     private ConsolePage consolePage = ConsolePage.MAIN;
     private int consoleRow, chosenMonth;
-    private static final int PICK_MIIS = 0x6200, PICK_MII_ASSETS = 0x6201;
+    private static final int PICK_MIIS = 0x6200, PICK_MII_ASSETS = 0x6201, PICK_SYNC = 0x6202;
     private boolean importingMiis, importingMiiAssets;
     /** The Mii whose page is open, null for the page that removes them all, and the line in the list it came from. */
     private Miis.Mii chosenMii;
@@ -169,6 +174,9 @@ public final class GamePicker extends Activity implements DisplayManager.Display
             if (isFinishing() || isDestroyed()) return;
             if (window != PickerWindow.NONE) fillWindow();
             if (!starting) showGame();
+        }
+        @Override public void refill() {
+            if (window != PickerWindow.NONE && !isFinishing() && !isDestroyed()) GamePicker.this.refill();
         }
         @Override public void openPage(String id) { GamePicker.this.openPage(id); }
         @Override public void play(String id) {
@@ -223,31 +231,40 @@ public final class GamePicker extends Activity implements DisplayManager.Display
         }
     };
 
+    /**
+     * Whether opening the picker goes straight into a game: one asked for by its home-screen icon, or the last one
+     * played when the player ticked the box. Never from the menu's "Return to game picker" (choosing), and never by the
+     * number of games set up: with the box off, a single game shows the picker too.
+     */
+    static boolean startsStraightIntoGame(boolean iconLaunch, boolean choosing, boolean haveLastGame, boolean autoStart) {
+        return iconLaunch || !choosing && haveLastGame && autoStart;
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         if (Build.VERSION.SDK_INT >= 33) getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
                 android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::back);
         EmblemGames.migrate(this);
+        if (savedInstanceState == null) noteClosing(getIntent());
         // a copy of Lossless.dll left by a crash during its import (the menus' imports run while the picker is up)
         if (savedInstanceState == null) LosslessImport.clean(getFilesDir());
         displayManager = getSystemService(DisplayManager.class);
         displayManager.registerDisplayListener(this, handler);
         boolean choosing = getIntent() != null && getIntent().getBooleanExtra(EXTRA_CHOOSE, false);
-        Set<String> installed = EmblemGames.installed(this);
         String direct = launchRequest(getIntent());
         String current = direct != null ? direct : EmblemGames.current(this);
-        // Straight into a game: the one whose home-screen icon was tapped, the only one, or the last one played when
-        // the player asked for that. Not after a failed start, when the game's page shows instead to fix its files; not
-        // with its card out; and not over another game still running (the picker asks first).
-        if (savedInstanceState == null && (direct != null || !choosing && current != null && (installed.size() == 1 || EmblemGames.autoStart(this)))
+        // Straight into a game: the one whose home-screen icon was tapped, or the last one played when the player
+        // asked for that (with the switch off, even a single game shows the picker). Not after a failed start, when
+        // the game's page shows instead to fix its files; not with its card out; and not over another game still running (the picker asks first).
+        if (savedInstanceState == null && startsStraightIntoGame(direct != null, choosing, current != null, EmblemGames.autoStart(this))
                 && GameStorage.place(this, current) != GameStorage.Place.CARD_MISSING) {
             if (EmblemGames.launchFailed(this, current) || EmblemGames.setupUnfinished(this, current)) {
                 startActivity(new Intent(this, ExaltHome.class).putExtra(ExaltHome.EXTRA_GAME, current));
                 finish();
                 return;
             }
-            String running = runningGame(this);
+            String running = openGame(this);
             if (running == null || running.equals(current)) {
                 waitingForLaunchConsent = askDiagnostics(() -> launchNow(current));
                 if (!waitingForLaunchConsent) launchNow(current);
@@ -259,6 +276,7 @@ public final class GamePicker extends Activity implements DisplayManager.Display
         if (isFinishing()) return;
         // a game's session that ended without closing (a crash, a kill) is saved now; one started from here saves its own
         if (savedInstanceState == null) FlightLog.saveLeftovers(this);
+        if (savedInstanceState == null) SaveSyncAndroid.catchUp(this);
         loadGames();
         sounds = MenuSounds.get(this);
         // the track is rolled here: one for each time the picker is loaded
@@ -292,6 +310,7 @@ public final class GamePicker extends Activity implements DisplayManager.Display
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
+        noteClosing(intent);
         // a game's home-screen icon while the picker is open: that game, started as with Play (onResume)
         String direct = launchRequest(intent);
         if (direct != null && !moving && !menus.busy() && !starting && !waitingForLaunchConsent && !isFinishing()) {
@@ -317,6 +336,7 @@ public final class GamePicker extends Activity implements DisplayManager.Display
         if (!starting && !waitingForLaunchConsent && !isFinishing()) {
             loadGames();
             loadArt();
+            saveStatuses.clear();
             if (!placeList()) {
                 fillGrid();
                 showGame();
@@ -1018,19 +1038,65 @@ public final class GamePicker extends Activity implements DisplayManager.Display
             String read = label == null ? "" : label;
             handler.post(() -> {
                 versions.put(id, read);
-                if (resumed && !starting && !isDestroyed() && !isFinishing() && id.equals(installedId(game))) showGame();
+                showAgain(id);
             });
         }, "emblem-version").start();
         return null;
     }
 
+    /** Something read in the background about a game arrived: shows it if that game is still the one on screen. */
+    private void showAgain(String id) {
+        if (resumed && !starting && !isDestroyed() && !isFinishing() && id.equals(installedId(game))) showGame();
+    }
+
+    /** Each game's save sync badge; forgotten when the picker returns, so what a session left is looked at again. */
+    private final Map<String, SaveSyncAndroid.Status> saveStatuses = new HashMap<>();
+    /** A closing game lets go of its saves well within these. */
+    private static final int BUSY_SAVES_RETRIES = 10;
+    private static final long BUSY_SAVES_RETRY_MS = 1000;
+
+    /** The game's save sync badge; asking the first time syncs its saves, and shows the game again as that goes. */
+    private SaveSyncAndroid.Status saveStatusOf(String id) {
+        // a job on the game's files takes the saves itself: look again once it has ended
+        if (!savesFree()) {
+            saveStatuses.remove(id);
+            return SaveSyncAndroid.SYNCING_NOW;
+        }
+        SaveSyncAndroid.Status known = saveStatuses.get(id);
+        if (known != null) return known;
+        saveStatuses.put(id, SaveSyncAndroid.SYNCING_NOW);
+        syncSaveStatus(id, BUSY_SAVES_RETRIES);
+        return SaveSyncAndroid.SYNCING_NOW;
+    }
+
+    private boolean savesFree() { return resumed && !starting && !moving && !menus.busy(); }
+
+    private void syncSaveStatus(String id, int retries) {
+        SaveSyncAndroid.status(this, id, status -> {
+            // a game was starting, so nothing was looked at
+            if (status == null) { saveStatuses.remove(id); return; }
+            saveStatuses.put(id, status);
+            showAgain(id);
+            // the game just left closes after the picker is back, and syncs as it does: ask again once it has
+            if (status.busy && retries > 0) handler.postDelayed(() -> {
+                if (saveStatuses.get(id) != status) return;
+                if (savesFree() && id.equals(installedId(game))) syncSaveStatus(id, retries - 1);
+                else saveStatuses.remove(id);
+            }, BUSY_SAVES_RETRY_MS);
+        });
+    }
+
     /**
      * What EmblemDS adds to a game that it has, each with whether it is on: 16:9, faster combat, No glow, HD textures
-     * (any game takes a pack), HD movies.
+     * (any game takes a pack), HD movies. With a sync folder set, first where its saves stand with it.
      */
     private List<Showcase.Badge> badges(EmblemGames.Entry entry, String id, File version) {
         List<Showcase.Badge> out = new ArrayList<>();
         GameSettings s = GameSettings.load(this, id);
+        if (SaveSyncAndroid.folder(this) != null) {
+            SaveSyncAndroid.Status saves = saveStatusOf(id);
+            out.add(new Showcase.Badge("Saves", "picker/icon_sync.png", saves.synced(), saves.text()));
+        }
         if (entry.wide != null) out.add(new Showcase.Badge("16:9", "picker/icon_widescreen.png", Exalt.wide(s, entry)));
         if (entry.combat.length > 0) out.add(new Showcase.Badge("60 fps combat", "picker/icon_60fps.png", Exalt.combat(s, entry) > 0));
         if (entry.noGlow) out.add(new Showcase.Badge("No glow", "picker/icon_no_outline.png", s.enhancements.contains("No glow")));
@@ -1092,6 +1158,7 @@ public final class GamePicker extends Activity implements DisplayManager.Display
     private String windowTitle(PickerWindow which) {
         if (which == PickerWindow.CONSOLE) return "Console Settings";
         if (which == PickerWindow.FOLDER) return chosenFolder().name();
+        if (which == PickerWindow.CODE) return "Update the game's code";
         String own = GameSettings.name(this, installedId(game));
         return (which == PickerWindow.OPTIONS ? "Options" : "Mods / Textures") + "  ·  "
                 + (own.isEmpty() ? EmblemGames.shortName(EmblemGames.ALL[game]) : own);
@@ -1190,6 +1257,7 @@ public final class GamePicker extends Activity implements DisplayManager.Display
         else if (window == PickerWindow.MODS) fillMods(context);
         else if (window == PickerWindow.SETTINGS) fillSettings(context);
         else if (window == PickerWindow.CONSOLE) fillConsole(context);
+        else if (window == PickerWindow.CODE) fillCode(context);
         if (noteText.getText().length() == 0) noteText.setVisibility(View.GONE);
         showSelection();
     }
@@ -1227,6 +1295,20 @@ public final class GamePicker extends Activity implements DisplayManager.Display
         }
     }
 
+    /** Play refused because the game's code doesn't match this version of 3comp: the update, or back to the games. */
+    private void fillCode(Context context) {
+        String id = installedId(game);
+        noteText.setText(EmblemGames.shortName(EmblemGames.ALL[game]) + " has to be updated to match this version of 3comp before it plays. "
+                + "Its saves and settings stay. The code built before is reused where it can be, so it usually takes a few minutes; "
+                + "when 3comp's compiler changed, it compiles the whole game, which can take 15 minutes, or over half an hour on a slower phone.");
+        action(context, "Update now", () -> {
+            closeWindow();
+            startActivity(new Intent(this, ExaltHome.class).putExtra(ExaltHome.EXTRA_GAME, id).putExtra(ExaltHome.EXTRA_REBUILD, true));
+            finish();
+        });
+        action(context, "Not now", this::closeWindow);
+    }
+
     /** The EmblemDS settings page (the gear): what belongs to the app, not to a game. */
     private void fillSettings(Context context) {
         if (moving) {
@@ -1256,6 +1338,8 @@ public final class GamePicker extends Activity implements DisplayManager.Display
         action(context, "Console Settings", () -> openWindow(PickerWindow.CONSOLE));
         if (menuMusic != null) fillMusic(context);
         fillGames(context);
+        heading(context, "Save sync", "picker/icon_saves.png");
+        setting(context, "Sync folder", SaveSyncAndroid.label(this), this::askSyncFolder);
         if (ExaltUpdater.available(this)) {
             heading(context, "Updates", "picker/icon_update.png");
             setting(context, "Check for updates on boot", ExaltUpdater.checksAtStart(this) ? "On" : "Off", () -> {
@@ -1273,6 +1357,37 @@ public final class GamePicker extends Activity implements DisplayManager.Display
             EmblemGames.setAutoStart(this, !EmblemGames.autoStart(this));
             fillWindow();
         });
+    }
+
+    /** Save sync's folder: what it does, then the system's folder picker; or turning it off. */
+    private void askSyncFolder() {
+        boolean on = SaveSyncAndroid.folder(this) != null;
+        AlertDialog.Builder question = Palette.question(this, false).setTitle("Sync folder")
+                .setMessage("Choose any folder, such as Documents/3comp-saves. 3comp keeps each game's in-game save files in it, named so that "
+                        + "Azahar and Citra find them. Saves come in when a game is shown here or started, and go out after it closes; if "
+                        + "both sides changed, you are asked. Save states are not synced.\n\n"
+                        + "For an emulator on another device, have Syncthing or a similar app sync this folder with the emulator's sdmc "
+                        + "folder. Close the game there before you play here.")
+                .setPositiveButton(on ? "Change folder" : "Choose folder", (d, w) -> {
+                    try { startActivityForResult(SaveSyncAndroid.pick(), PICK_SYNC); }
+                    catch (android.content.ActivityNotFoundException e) { showNote("No folder picker is available on this device."); }
+                })
+                .setNegativeButton("Cancel", null);
+        if (on) question.setNeutralButton("Turn off", (d, w) -> setSyncFolder(null));
+        Palette.confirmKeys(question.show());
+    }
+
+    private void setSyncFolder(Uri tree) {
+        try {
+            SaveSyncAndroid.setFolder(this, tree);
+            SaveSyncAndroid.catchUp(this);
+            saveStatuses.clear();
+            showGame();
+            fillWindow();
+        } catch (java.io.IOException | SecurityException e) {
+            Log.w(TAG, "Setting the sync folder", e);
+            showNote("That folder can't be used: " + e.getMessage());
+        }
     }
 
     /** The settings page's games: setting up a folder of them, where new ones go, and moving all of them. */
@@ -1336,7 +1451,7 @@ public final class GamePicker extends Activity implements DisplayManager.Display
             default:
         }
         setting(context, "Miis", String.valueOf(miis().size()), () -> openConsolePage(ConsolePage.MIIS, 0));
-        setting(context, "Import Mii Assets", importingMiiAssets ? "Importing…" : MiiAssets.present(this) ? "Imported" : "None", this::pickMiiAssets);
+        setting(context, "Import System Files", importingMiiAssets ? "Importing…" : MiiAssets.summary(this), this::pickMiiAssets);
         setting(context, "Console name", ConsoleSettings.name(this), this::nameConsole);
         setting(context, "Birthday", birthday(ConsoleSettings.birthMonth(this), ConsoleSettings.birthDay(this)),
                 () -> openConsolePage(ConsolePage.MONTH, ConsoleSettings.birthMonth(this) - 1));
@@ -1355,9 +1470,9 @@ public final class GamePicker extends Activity implements DisplayManager.Display
         List<Miis.Mii> miis = miis();
         String mine = ConsoleSettings.mii(this);
         action(context, importingMiis ? "Importing…" : "Import Miis (.cfsd, .ffsd)", this::pickMiis);
-        if (miis.size() >= Miis.CONSOLE_ROOM) lines(context).say("A 3DS has room for " + Miis.CONSOLE_ROOM
-                + " Miis: games get the one you play as, then as many of the others as fit.");
-        if (!MiiAssets.present(this)) lines(context).say("Miis are drawn from 3comp's own parts, made for the console's own Mii, so other Miis won't look like themselves. Import Mii Assets, in Console Settings, takes the 3DS's own from a game of yours that has them, as Animal Crossing: New Leaf does.");
+        if (miis.size() >= Miis.CONSOLE_ROOM) lines(context).say("Games get at most " + Miis.CONSOLE_ROOM
+                + " Miis, starting with the one you play as.");
+        if (!MiiAssets.present(this)) lines(context).say("Without the 3DS's own Mii data, other Miis won't look like themselves. Import System Files, in Console Settings, takes it from a game of yours that has it, such as Animal Crossing: New Leaf, or from a system archive.");
         heading(context, "Play as", null);
         choice(context, ConsoleSettings.name(this) + " (the console's own)", mine.isEmpty(), () -> chooseMii(""));
         for (Miis.Mii mii : miis) choice(context, mii.name, mii.id.equals(mine), () -> openMii(mii));
@@ -1803,7 +1918,7 @@ public final class GamePicker extends Activity implements DisplayManager.Display
                 }
                 long free = toCard ? GameStorage.cardFree(app) : GameStorage.internalFree(app);
                 text = String.format(java.util.Locale.ROOT, "Moves %d %s (%.1f GB: game files, DLC, textures, HD movies and mods) to %s, which has %.1f GB free. "
-                        + "Code and saves stay on internal storage. The games move one after another; keep 3comp open.",
+                        + "Code and saves stay on internal storage. Keep 3comp open.",
                         games.size(), games.size() == 1 ? "game" : "games", size / 1e9, toCard ? "the microSD card" : "internal storage", free / 1e9);
                 if (size + GameImport.margin(largest) > free) text += "\n\nThey don't all fit: the ones that fit are moved, in the game list's order, and the rest are left where they are.";
                 if (runningGame(app) != null) text += "\n\nA game is open: exit it to the game list first.";
@@ -1924,7 +2039,11 @@ public final class GamePicker extends Activity implements DisplayManager.Display
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
-        if (request != PICK_MIIS && request != PICK_MII_ASSETS) menus.result(request, result, data);
+        if (request == PICK_SYNC) {
+            // no URI must not read as "turn off"
+            if (result == RESULT_OK && data != null && data.getData() != null) setSyncFolder(data.getData());
+        }
+        else if (request != PICK_MIIS && request != PICK_MII_ASSETS) menus.result(request, result, data);
         else if (result == RESULT_OK && data != null) {
             if (request == PICK_MIIS) importMiis(data);
             else importMiiAssets(data.getData());
@@ -2086,7 +2205,7 @@ public final class GamePicker extends Activity implements DisplayManager.Display
         if (menus.busy()) { showNote("Wait for the import or restore to finish."); return; }
         if (GameStorage.place(this, id) == GameStorage.Place.CARD_MISSING) { showNote(GameStorage.CARD_OUT); return; }
         if (EmblemGames.launchFailed(this, id) || EmblemGames.setupUnfinished(this, id)) { openPage(id); return; }
-        String running = runningGame(this);
+        String running = openGame(this);
         if (running != null && !running.equals(id)) { confirmSwitch(this, running, () -> start(id)); return; }
         start(id);
     }
@@ -2110,7 +2229,7 @@ public final class GamePicker extends Activity implements DisplayManager.Display
         starting = true;
         syncPlayback();
         EmblemGames.setCurrent(this, id);
-        boolean restart = takeRestart(id);
+        boolean restart = takeRestart(id), clearShaders = restart && getIntent().getBooleanExtra(Game.CLEAR_SHADERS, false);
         Intent[] prepared = {null};
         boolean[] cartGone = {false}, opened = {false};
         Runnable openWhenReady = () -> {
@@ -2123,6 +2242,11 @@ public final class GamePicker extends Activity implements DisplayManager.Display
         new Thread(() -> {
             // code that no longer matches the app: the game's page offers the update, and another game stays open
             try { GameLaunch.checkCode(app, id); }
+            catch (ExaltSetup.CodeOutdated e) {
+                Log.i(TAG, id + "'s code doesn't match this version: offering the update");
+                handler.post(() -> { opened[0] = true; offerCodeUpdate(id); });
+                return;
+            }
             catch (java.io.IOException e) {
                 Log.w(TAG, "Checking the code of " + id, e);
                 handler.post(() -> { opened[0] = true; startFailed(id, e.getMessage(), false); });
@@ -2130,7 +2254,7 @@ public final class GamePicker extends Activity implements DisplayManager.Display
             }
             boolean fresh;
             try {
-                if (restart) endGame(app);
+                if (restart) endForRestart(app);
                 fresh = endOtherGame(app, id);
             }
             catch (java.io.IOException e) {
@@ -2146,8 +2270,9 @@ public final class GamePicker extends Activity implements DisplayManager.Display
                 });
                 return;
             }
+            SaveSyncAndroid.beforeLaunch(this, id);
             Intent intent;
-            try { intent = prepare(app, id); }
+            try { intent = prepare(app, id).putExtra(Game.CLEAR_SHADERS, clearShaders); }
             catch (Exception e) {
                 Log.w(TAG, "Preparing " + id + " to start", e);
                 handler.post(() -> { opened[0] = true; startFailed(id, e.getMessage(), false); });
@@ -2251,12 +2376,20 @@ public final class GamePicker extends Activity implements DisplayManager.Display
         syncPlayback();
         Context app = getApplicationContext();
         boolean restart = takeRestart(id);
+        // a shader clearing is honoured only with a restart (the picker is exported; the cache is only rebuilt, never lost)
+        boolean clearShaders = restart && getIntent().getBooleanExtra(Game.CLEAR_SHADERS, false);
+        closing = null;
         new Thread(() -> {
             try {
-                if (restart) endGame(app);
-                Intent intent = prepare(app, id);
+                GameLaunch.checkCode(app, id);
+                if (restart) endForRestart(app);
+                SaveSyncAndroid.beforeLaunch(this, id);
+                Intent intent = prepare(app, id).putExtra(Game.CLEAR_SHADERS, clearShaders);
                 if (restart) intent.addFlags(GameLaunch.FRESH_TASK);
                 handler.post(() -> open(intent, id, true));
+            } catch (ExaltSetup.CodeOutdated e) {
+                Log.i(TAG, id + "'s code doesn't match this version: the picker offers the update");
+                handler.post(() -> playFromPicker(id));
             } catch (Exception e) {
                 Log.w(TAG, "Preparing " + id + " to start", e);
                 handler.post(() -> { if (!isFinishing() && !isDestroyed()) startFailed(id, e.getMessage(), true); });
@@ -2303,13 +2436,7 @@ public final class GamePicker extends Activity implements DisplayManager.Display
         boolean cardOut = GameStorage.place(this, id) == GameStorage.Place.CARD_MISSING;
         if (!cardOut) EmblemGames.setLaunchFailed(this, id, true);
         if (cardOut || auto) {
-            loadGames();
-            game = Math.max(0, ids.indexOf(id));
-            if (resumed) {
-                loadArt();
-                if (!placeList()) { fillGrid(); showGame(); }
-                if (grid != null && splash == null) grid.enter();
-            }
+            showPickerAt(id);
             showStartNote(cardOut ? GameStorage.CARD_OUT : reason == null ? "The game couldn't start." : reason);
             // the app started into a game that failed: the picker is up now, and nothing has checked yet
             offerUpdate();
@@ -2317,6 +2444,38 @@ public final class GamePicker extends Activity implements DisplayManager.Display
         }
         if (reason != null) android.widget.Toast.makeText(this, reason, android.widget.Toast.LENGTH_LONG).show();
         openPage(id);
+    }
+
+    /** The picker where a start straight into a game was under way, that game chosen. onResume shows it if it isn't up. */
+    private void showPickerAt(String id) {
+        loadGames();
+        game = Math.max(0, ids.indexOf(id));
+        if (!resumed) return;
+        loadArt();
+        if (!placeList()) { fillGrid(); showGame(); }
+        if (grid != null && splash == null) grid.enter();
+    }
+
+    /** A start straight into a game whose code is outdated: the picker shows, and Play there offers the update. */
+    private void playFromPicker(String id) {
+        if (isFinishing() || isDestroyed()) return;
+        starting = false;
+        syncPlayback();
+        playWhenShown = id;
+        showPickerAt(id);
+        playShortcut();
+        offerUpdate();
+    }
+
+    /** A start refused for outdated code: the picker comes back with the window that offers the update. */
+    private void offerCodeUpdate(String id) {
+        if (isFinishing() || isDestroyed()) return;
+        if (!resumed) { pendingOpen = () -> offerCodeUpdate(id); return; }
+        starting = false;
+        syncPlayback();
+        comeBack();
+        placeList(); // the second screen goes when the app does, and onResume leaves it out while a game starts
+        if (id.equals(installedId(game))) openWindow(PickerWindow.CODE);
     }
 
     /** On the auto-start path the picker may not have a window until it resumes. */
@@ -2345,6 +2504,18 @@ public final class GamePicker extends Activity implements DisplayManager.Display
         return null;
     }
 
+    /** Takes note of the game that opened this screen on its way out (EXTRA_CLOSING). */
+    static void noteClosing(Intent intent) {
+        String id = intent == null ? null : intent.getStringExtra(EXTRA_CLOSING);
+        if (id != null) closing = id;
+    }
+
+    /** The running game, or null when there is none or the player has just left it: what ending it would need asking for. */
+    static String openGame(Context c) {
+        String running = runningGame(c);
+        return running != null && running.equals(closing) ? null : running;
+    }
+
     /** The game process's ID, or -1 when it isn't running. */
     static int processId(Context c) {
         ActivityManager am = c.getSystemService(ActivityManager.class);
@@ -2363,12 +2534,29 @@ public final class GamePicker extends Activity implements DisplayManager.Display
      */
     static boolean endOtherGame(Context c, String id) throws java.io.IOException {
         GameLaunch.checkCode(c, id);
+        String left = closing;
+        closing = null;
         if (processId(c) == -1) return true;
         String running = runningGame(c);
+        if (running != null && running.equals(left)) { endForRestart(c); return true; }
         if (id.equals(running)) return false;
         Log.i(TAG, "Ending the game's process (" + (running != null ? running : "no game open") + ") to start " + id);
         endGame(c);
         return true;
+    }
+
+    /**
+     * A game restarting itself (EXTRA_RESTART) or just left (EXTRA_CLOSING): waits until it has closed its saves (its lock is released), then ends
+     * the process so the game starts in a fresh one. Ending it sooner would cut the close short.
+     */
+    private static void endForRestart(Context c) throws java.io.IOException {
+        long deadline = android.os.SystemClock.uptimeMillis() + END_TIMEOUT_MS;
+        while (runningGame(c) != null) {
+            if (android.os.SystemClock.uptimeMillis() >= deadline) { Log.w(TAG, "The game was still closing after " + END_TIMEOUT_MS / 1000 + " s; ending its process"); break; }
+            try { Thread.sleep(50); }
+            catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new java.io.IOException("Stopped waiting for the game to close.", e); }
+        }
+        endGame(c);
     }
 
     static final long END_TIMEOUT_MS = 5000;

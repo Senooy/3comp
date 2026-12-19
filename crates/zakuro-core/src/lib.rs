@@ -96,6 +96,9 @@ pub struct Config {
     /// the Mii models and textures dumped from the player's console
     /// (CFL_Res.dat), when it isn't in the data directory.
     pub mii_resource: Option<std::path::PathBuf>,
+    /// the shared font taken from the player's console, in any form
+    /// shared_font::block_from_file reads, when it isn't in the data directory.
+    pub shared_font: Option<std::path::PathBuf>,
     /// the country the console is set to, by its id, see cfg::country. none
     /// follows the region.
     pub country: Option<u8>,
@@ -145,6 +148,7 @@ impl Default for Config {
             username: "3comp".into(),
             miis: Default::default(),
             mii_resource: None,
+            shared_font: None,
             birthday: (1, 1),
             country: None,
             sound_output: services::cfg::SOUND_STEREO,

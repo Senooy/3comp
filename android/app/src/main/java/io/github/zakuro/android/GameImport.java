@@ -77,6 +77,11 @@ final class GameImport {
             List<ImportPlan.Entry> entries = new ArrayList<>();
             try (Cursor cursor = resolver.query(uri, columns, null, null, null)) {
                 if (cursor == null) throw new IOException("Cannot read selected folder");
+                // part of a listing would read as files deleted from the folder
+                android.os.Bundle extras = cursor.getExtras();
+                String error = extras.getString(DocumentsContract.EXTRA_ERROR);
+                if (error != null) throw new IOException("Cannot read selected folder: " + error);
+                if (extras.getBoolean(DocumentsContract.EXTRA_LOADING)) throw new IOException("The selected folder is still loading. Try again shortly.");
                 while (cursor.moveToNext()) {
                     if (entries.size() >= 200000) throw new IOException("Too many documents");
                     entries.add(new ImportPlan.Entry(cursor.getString(0), cursor.getString(1),

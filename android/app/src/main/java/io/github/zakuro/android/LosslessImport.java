@@ -29,7 +29,7 @@ final class LosslessImport {
         return shaders != null && shaders.length == SHADERS;
     }
     static String state(File files) {
-        return ready(files) ? "Shaders imported. They apply to every game with Frame generation on." : "Not imported yet. Copy Lossless.dll from your own Lossless Scaling folder to this device and choose it here. It is translated on the device and the app keeps no copy of the file.";
+        return ready(files) ? "Shaders imported. They apply to every game with Frame generation on." : "Not imported yet. Choose Lossless.dll from your own copy of Lossless Scaling; the app keeps no copy.";
     }
 
     /** Frame generation and Frame interpolation draw the in-between pictures in different ways: only one can run. */

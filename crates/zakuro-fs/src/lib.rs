@@ -3,6 +3,7 @@
 //! .code.
 
 pub mod cia;
+pub mod data_archive;
 pub mod dlp;
 pub mod exefs;
 pub mod layered;
@@ -69,6 +70,9 @@ pub enum FsError {
 
     #[error("malformed BLZ stream: {0}")]
     BadLz77(&'static str),
+
+    #[error("malformed LZ11 stream: {0}")]
+    BadLz11(&'static str),
 
     #[error("malformed RomFS: {0}")]
     BadRomFs(&'static str),

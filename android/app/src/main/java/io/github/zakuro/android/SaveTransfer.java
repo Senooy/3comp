@@ -74,6 +74,6 @@ final class SaveTransfer {
 
     static String undo(Context c, String id) throws IOException {
         try (SaveArchive.Guard ignored = SaveArchive.lock(c.getFilesDir(), id)) { SaveArchive.undoRestore(c.getFilesDir(), id); }
-        return "Your earlier saves are back. The saves you had are kept: undo again to bring them back.";
+        return "Earlier saves restored. Undo again to switch back.";
     }
 }
