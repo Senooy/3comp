@@ -9934,10 +9934,21 @@ fn dynamic_state(instance: &ash::Instance, physical: vk::PhysicalDevice, logic_o
     // SAFETY: the physical device came from this instance
     let available = unsafe { instance.enumerate_device_extension_properties(physical) }.unwrap_or_default();
     let has = |name: &std::ffi::CStr| available.iter().any(|e| e.extension_name_as_c_str() == Ok(name));
+    let mut driver = vk::PhysicalDeviceDriverProperties::default();
+    let mut properties = vk::PhysicalDeviceProperties2::default().push_next(&mut driver);
+    // SAFETY: the physical device came from this instance, which is Vulkan 1.3
+    unsafe { instance.get_physical_device_properties2(physical, &mut properties) };
+    // Qualcomm's proprietary driver (Adreno 740 0.676.53) corrupts vertex attributes / UVs
+    // under VK_EXT_vertex_input_dynamic_state (solid single-texel colors on NSMB2 models),
+    // while Mesa Turnip handles it cleanly. ZAKURO_VERTEX_INPUT=1 or 0 overrides the choice.
+    let allow_vi = match std::env::var("ZAKURO_VERTEX_INPUT") {
+        Ok(value) => value != "0",
+        Err(_) => driver.driver_id != vk::DriverId::QUALCOMM_PROPRIETARY,
+    };
     let (three, two, vi) = (
         !static_blend && has(ash::ext::extended_dynamic_state3::NAME),
         !static_blend && has(ash::ext::extended_dynamic_state2::NAME),
-        has(ash::ext::vertex_input_dynamic_state::NAME),
+        allow_vi && has(ash::ext::vertex_input_dynamic_state::NAME),
     );
     let mut supported3 = vk::PhysicalDeviceExtendedDynamicState3FeaturesEXT::default();
     let mut supported2 = vk::PhysicalDeviceExtendedDynamicState2FeaturesEXT::default();
